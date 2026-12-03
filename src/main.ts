@@ -3,6 +3,7 @@ import {
   cssColor,
   displayGamut,
   displayName,
+  displayOverride,
   inDisplay,
 } from './display';
 import { cameraPresets } from './camera-transfers';
@@ -13,15 +14,17 @@ import {
   managedLut,
   type LutEncoding,
 } from './color-management';
-import { button, el, icon, slider, toggle } from './dom';
+import { button, el, icon, slider, stepNote, toggle } from './dom';
 import {
+  applyStage,
   clamp,
   createStages,
   defaultState,
+  MAX_ZOOM,
+  MIN_ZOOM,
   moveStage,
   stageDefinition,
   transform,
-  type StageId,
   type Vec3,
 } from './model';
 import { decodeState, stateUrl } from './state';
@@ -36,9 +39,15 @@ import {
   type ColorTarget,
 } from './targets';
 import { parseCube, type CubeLut } from './lut';
-import { VolumeView, type VolumeData } from './volume';
+import { VolumeView, type VolumeData, type VolumeViewChange } from './volume';
 import { optimalOverlay, pointerOverlay, type Overlay } from './overlays';
-import { volumeFigures, type VolumeFigure } from './volume-figures';
+import {
+  VECTORSCOPE,
+  volumeFigures,
+  type VolumeFigure,
+} from './volume-figures';
+import { outsideVisibleStimulus } from './science/chromaticity';
+import { hasNegativeHdrCone } from './science/zcam';
 import {
   figureNav,
   figureTitle,
@@ -71,17 +80,27 @@ let targetCoordinates: Vec3[] = [];
 let targetPositions: Vec3[] = [];
 let outputColors: Vec3[] = [];
 let conversionLoss: boolean[] = [];
-let selectedPoint = (state.density - 1) * state.density ** 2;
+let outsideAppearanceDomain: boolean[] = [];
+let appearanceModels = '';
+let outsideDisplay = 0;
+const sharedSample = Number(search.get('sample'));
+let selectedPoint =
+  restored &&
+  Number.isInteger(sharedSample) &&
+  sharedSample >= 1 &&
+  sharedSample <= samples.length
+    ? sharedSample - 1
+    : (state.density - 1) * state.density ** 2;
 let activeFigure: VolumeFigure | null = null;
 /** The curated figure 恢复默认 returns to. */
 let lastFigure: VolumeFigure = volumeFigures[0];
 const overlayCache = new Map<string, NonNullable<VolumeData['lines']>>();
-let selectedStage: StageId = 'saturation';
 let lut: CubeLut | null = null;
 let lutInputs: Vec3[] = [];
 let clippedInputs = 0;
 let lutError = '';
 let views: VolumeView[] = [];
+let zoomMode: 'fixed' | 'fitted' | 'fit-pending' = 'fixed';
 let animationFrame = 0;
 let autoRotate = false;
 let lastTime = 0;
@@ -103,6 +122,7 @@ const inspector = el('aside', {
   'aria-label': '看点',
 });
 const modelStatus = el('p', { class: 'inspector-hint model-status' });
+const modelHighlight = el('p', { class: 'figure-highlight' });
 const leftCaption = el('span');
 const rightTitle = el('strong');
 const rightCaption = el('span');
@@ -115,6 +135,8 @@ const reading = el('p', { class: 'figure-reading' });
 const displayControls = el('div', { class: 'display-controls' });
 const overlayControls = el('div', { class: 'overlay-controls' });
 const legend = el('div', { class: 'overlay-legend', hidden: true });
+const endpointLegendNote = el('span', { hidden: true }, '映射至 100% 时显示');
+let legendOverlays: Overlay[] = [];
 /** Every setting beyond the curated figure: models, sampling, LUTs, display, export. */
 const advanced = el('details', { class: 'advanced' });
 /** The pipeline stage shown in the navigation; kept when settings diverge from a figure. */
@@ -156,7 +178,9 @@ const strength = slider(
     state.strength = value;
     if (isLook()) updateModel();
     else {
-      updateLabels();
+      // A coordinate morph moves the target points. Sample values and colours
+      // already describe the endpoint, so keep the inspector in place.
+      updateMappingFrame();
       draw();
     }
   },
@@ -166,14 +190,15 @@ const zoom = slider(
   'zoom',
   '缩放',
   state.zoom,
-  0.55,
-  1.65,
-  0.01,
+  Math.min(MIN_ZOOM, state.zoom),
+  MAX_ZOOM,
+  'any',
   (value) => {
     state.zoom = value;
-    draw();
+    draw('zoom');
   },
-  (n) => `${Math.round(n * 100)}%`,
+  (n) =>
+    n < MIN_ZOOM ? `${(n * 100).toPrecision(2)}%` : `${Math.round(n * 100)}%`,
 );
 const rotationButton = button(
   '自动旋转',
@@ -218,6 +243,21 @@ function sourcePlotModel() {
     ? (compareModel() ?? getTarget(state.source)!)
     : getTarget(state.plot)!;
 }
+function endpointPlotModel() {
+  // Looks always use a common plot space, so the endpoint has a named model.
+  return getTarget(state.plot === 'native' ? state.target : state.plot)!;
+}
+/** A morph always starts at the source, even when the left panel shows a comparison. */
+function destinationPlotModel(): ColorTarget | undefined {
+  if (
+    state.plot !== 'native' ||
+    state.strength === 1 ||
+    state.target === state.source
+  )
+    return endpointPlotModel();
+  if (state.strength === 0) return getTarget(state.source);
+  return undefined;
+}
 /** Both panels can use different axis conventions in a native comparison. */
 function axisScale(model: ColorTarget) {
   if (model.kind === 'hsl' || model.kind === 'hsv')
@@ -234,18 +274,21 @@ function axisScale(model: ColorTarget) {
     ? { label: '等单位轴', english: 'Equal-unit axes' }
     : { label: '示意轴比例', english: 'Illustrative axes' };
 }
+function visibleOverlays(model?: ColorTarget): Overlay[] {
+  // Surface-colour rings belong to a named non-RGB plot, including in the PNG legend.
+  if (!model || model.kind === 'rgb' || model.kind === 'log') return [];
+  return [
+    ...(state.overlayOptimal ? [optimalOverlay()] : []),
+    ...(state.overlayPointer ? [pointerOverlay()] : []),
+  ];
+}
 function overlayLines(model: ColorTarget): NonNullable<VolumeData['lines']> {
   if (!state.overlayOptimal && !state.overlayPointer) return [];
   // Draw runs every animation frame: look up the cache before building anything.
   const key = `${model.id}|${state.equalAxes}|${state.overlayOptimal}|${state.overlayPointer}`;
   let lines = overlayCache.get(key);
   if (!lines) {
-    const rgbPanel = ['rgb', 'log'].includes(model.kind);
-    const shown: Overlay[] = [
-      ...(state.overlayOptimal ? [optimalOverlay()] : []),
-      ...(state.overlayPointer ? [pointerOverlay()] : []),
-    ].filter((overlay) => !(overlay.shell && rgbPanel));
-    lines = shown.flatMap((overlay) =>
+    lines = visibleOverlays(model).flatMap((overlay) =>
       overlay.lines.map((points, i) => ({
         points: points.map((xyz) =>
           plotPosition(convertColor(xyz, model, 'xyz-d65'), model),
@@ -266,7 +309,51 @@ function stopRotation() {
   rotationButton.setAttribute('aria-pressed', 'false');
   rotationButton.replaceChildren(icon('play'), '自动旋转');
 }
-function draw() {
+function volumeData(): [VolumeData, VolumeData] {
+  const sourceModel = sourcePlotModel();
+  const source: VolumeData = {
+    guides: plotGuides(sourceModel, state.equalAxes),
+    positions: sourcePositions,
+    colors: sourceColors,
+    axes: sourceModel.axes,
+    cube: ['rgb', 'log', 'xyz', 'lms'].includes(sourceModel.kind),
+    lines: overlayLines(sourceModel),
+  };
+  const destinationModel = destinationPlotModel();
+  const positions = isLook()
+    ? targetPositions
+    : targetPositions.map(
+        (point, index) =>
+          point.map(
+            (channel, axis) =>
+              originPositions[index][axis] +
+              (channel - originPositions[index][axis]) * state.strength,
+          ) as Vec3,
+      );
+  // Morphing interpolates plotting positions only. Numeric readouts always show the actual target coordinates.
+  const destination: VolumeData = {
+    guides: destinationModel && plotGuides(destinationModel, state.equalAxes),
+    positions,
+    colors: isLook() && state.preserve ? sourceColors : outputColors,
+    axes: destinationModel?.axes,
+    cube:
+      !!destinationModel &&
+      ['rgb', 'log', 'xyz', 'lms'].includes(destinationModel.kind),
+    origins: originPositions,
+    lines: destinationModel && overlayLines(destinationModel),
+  };
+  return [source, destination];
+}
+function sharedFitZoom(
+  panels: VolumeView[],
+  data: VolumeData[],
+  limit = MAX_ZOOM,
+) {
+  return Math.min(limit, ...panels.map((panel, i) => panel.fitZoom(data[i])));
+}
+function draw(change?: VolumeViewChange) {
+  if (change === 'zoom') zoomMode = 'fixed';
+  if (change === 'resize' && zoomMode === 'fitted') zoomMode = 'fit-pending';
   if (animationFrame) return;
   animationFrame = requestAnimationFrame((time) => {
     animationFrame = 0;
@@ -277,50 +364,24 @@ function draw() {
           (state.yaw + Math.min(time - lastTime, 50) * 0.0002) % (Math.PI * 2);
       lastTime = time;
     }
-    const plotTarget =
-      state.plot === 'native' ? undefined : getTarget(state.plot);
-    const sourceModel = sourcePlotModel();
-    const source: VolumeData = {
-      guides: plotGuides(sourceModel, state.equalAxes),
-      positions: sourcePositions,
-      colors: sourceColors,
-      axes: sourceModel.axes,
-      cube: ['rgb', 'log', 'xyz', 'lms'].includes(sourceModel.kind),
-      lines: overlayLines(sourceModel),
-    };
-    const target = getTarget(state.target);
-    const destinationModel = plotTarget ?? target ?? sourceModel;
-    const positions = isLook()
-      ? targetPositions
-      : targetPositions.map(
-          (point, index) =>
-            point.map(
-              (channel, axis) =>
-                originPositions[index][axis] +
-                (channel - originPositions[index][axis]) * state.strength,
-            ) as Vec3,
-        );
-    // Morphing interpolates plotting positions only. Numeric readouts always show the actual target coordinates.
-    const destination: VolumeData = {
-      guides: plotGuides(destinationModel, state.equalAxes),
-      positions,
-      colors: isLook() && state.preserve ? sourceColors : outputColors,
-      axes: destinationModel.axes,
-      cube: ['rgb', 'log', 'xyz', 'lms'].includes(destinationModel.kind),
-      origins: originPositions,
-      lines: overlayLines(destinationModel),
-    };
-    views[0]?.draw(source, selectedPoint);
+    const data = volumeData();
+    // Coalesce panel resize notifications into one shared fit before drawing either canvas.
+    if (zoomMode === 'fit-pending') {
+      state.zoom = sharedFitZoom(views, data);
+      zoomMode = 'fitted';
+    }
+    views[0]?.draw(data[0], selectedPoint);
     if (state.target !== 'lut' || lutReady()) {
-      views[1]?.draw(destination, selectedPoint);
+      views[1]?.draw(data[1], selectedPoint);
       rightCanvas.dataset.model = state.target;
       rightCanvas.setAttribute(
         'aria-label',
-        `目标 ${target?.name ?? (state.target === 'lut' ? '3D LUT' : '自定义 Look')} 三维色体积；方向键旋转，加减号缩放，Home 重置`,
+        `目标 ${getTarget(state.target)?.name ?? (state.target === 'lut' ? '3D LUT' : '自定义 Look')} 三维色体积；方向键旋转，加减号缩放，Home 重置`,
       );
     }
     leftCanvas.dataset.plot = state.plot;
     rightCanvas.dataset.plot = state.plot;
+    zoom.input.min = String(Math.min(MIN_ZOOM, state.zoom));
     zoom.set(state.zoom);
     if (autoRotate) draw();
   });
@@ -328,6 +389,8 @@ function draw() {
 function updateModel() {
   const target = getTarget(state.target);
   conversionLoss = [];
+  outsideAppearanceDomain = [];
+  appearanceModels = '';
   if (target) {
     targetCoordinates = samples.map((point) =>
       convertColor(point, target, state.source),
@@ -340,6 +403,12 @@ function updateModel() {
     outputColors = targetCoordinates.map((point) =>
       convertColor(point, getTarget('srgb')!, target.id),
     );
+    const hdrPlots = [target, compareModel()].flatMap((model) =>
+      model && (model.kind === 'zcam' || model.kind === 'jzazbz')
+        ? [model.name]
+        : [],
+    );
+    appearanceModels = [...new Set(hdrPlots)].join(' / ');
     conversionLoss = targetCoordinates.map((point, index) => {
       const before = convertColor(
         samples[index],
@@ -347,6 +416,10 @@ function updateModel() {
         state.source,
       );
       const after = convertColor(point, getTarget('xyz-d65')!, target.id);
+      if (appearanceModels)
+        outsideAppearanceDomain.push(
+          outsideVisibleStimulus(before) || hasNegativeHdrCone(before),
+        );
       // Require every XYZ difference to be within tolerance. A non-finite
       // result on either side also fails this comparison.
       return !before.every(
@@ -389,6 +462,9 @@ function updateModel() {
     targetPositions = [];
     outputColors = [];
   }
+  outsideDisplay = outputColors.filter(
+    (point) => !inDisplay(point, displayGamut, 1e-7),
+  ).length;
   const plotTarget =
     state.plot === 'native' ? undefined : getTarget(state.plot);
   const position = (model: ColorTarget | undefined) =>
@@ -420,6 +496,26 @@ function updateModel() {
   updateSample();
   draw();
 }
+function appearanceDomainNote() {
+  const count = outsideAppearanceDomain.filter(Boolean).length;
+  return count ? ` · ${count} 点超出 ${appearanceModels} 输入域` : '';
+}
+/** Update the current target caption and applicable view preset while scrubbing. */
+function updateMappingFrame() {
+  const current = destinationPlotModel();
+  if (state.plot === 'native') {
+    const atSource = state.strength === 0 && state.source !== state.target;
+    if (!current || atSource) {
+      rightMode.textContent = atSource ? '源坐标起点' : '坐标过渡示意';
+      rightCaption.textContent = `${current?.name ?? '坐标过渡示意'} · 图形插值 ${Math.round(state.strength * 100)}%`;
+    } else {
+      rightMode.textContent = '标准坐标转换';
+      rightCaption.textContent = current.channels.join(' / ');
+    }
+  }
+  const left = sourcePlotModel();
+  chromaView.disabled = current?.kind !== 'ycbcr' && left.kind !== 'ycbcr';
+}
 function updateLabels() {
   const source = getTarget(state.source)!;
   const compared = compareModel();
@@ -435,37 +531,41 @@ function updateLabels() {
   );
   leftCanvas.dataset.source = state.source;
   const target = getTarget(state.target);
-  rightTitle.textContent = `目标：${target?.name ?? (state.target === 'lut' ? '3D LUT' : '自定义 Look')}`;
-  rightMode.textContent =
-    state.plot !== 'native'
-      ? `统一 ${getTarget(state.plot)!.name}`
-      : target
-        ? '标准坐标转换'
-        : 'RGB 颜色响应';
-  leftCaption.textContent = compared
-    ? compared.channels.join(' / ')
-    : `R / G / B · ${state.density} × ${state.density} × ${state.density}`;
-  renderLegend();
-  rightCaption.textContent = target
-    ? `${target.channels.join(' / ')}${state.strength < 1 ? ' · 图形插值 ' + Math.round(state.strength * 100) + '%' : ''}`
-    : state.target === 'lut'
-      ? (lut?.name ?? '等待导入 LUT')
-      : '十种教学近似阶段';
+  const endpoint = endpointPlotModel();
   const targetName =
     target?.name ?? (state.target === 'lut' ? '3D LUT' : '自定义 Look');
-  const marked = '选中的采样点在两个画布上同时标出，点击任一点可改选。';
-  reading.textContent = isLook()
-    ? `两个画布在同一个绘图空间中显示这批 ${source.name} 采样点。右侧点位表示当前强度下的处理结果，${state.preserve ? '点色保留输入色，便于跟踪同一个样本' : '点色显示当前强度下的输出色'}。${marked}`
-    : state.plot !== 'native'
-      ? `两个画布画在同一个 ${getTarget(state.plot)!.name} 空间：源画布是 ${source.name} 采样点，目标画布是这些点转换到 ${targetName} 再解码后的位置；无损转换时两者重合。${marked}`
-      : compared
-        ? `两个画布是同一批 ${source.name} 采样点：对照画布是它们在 ${compared.name} 中的坐标，目标画布是在 ${targetName} 中的坐标，点色为采样颜色。${marked}`
-        : `源画布是 ${source.name} 的 ${state.density}×${state.density}×${state.density} 均匀采样点阵，目标画布是同一批采样点在 ${targetName} 中的坐标，点色为采样颜色。${marked}`;
+  rightTitle.textContent = `目标：${targetName}`;
+  leftCaption.textContent =
+    compared?.channels.join(' / ') ??
+    `R / G / B · ${state.density} × ${state.density} × ${state.density}`;
+  const marked = '点选任一样本，可在两图中同步查看。';
+  let explanation: string;
   if (state.plot !== 'native') {
-    leftCaption.textContent = `绘图：${getTarget(state.plot)!.name} · ${state.equalAxes ? '等单位轴比例' : '示意轴比例'}`;
+    rightMode.textContent = `统一 ${endpoint.name}`;
+    viewStatus.textContent = rightMode.textContent;
+    leftCaption.textContent = `绘图：${endpoint.name} · ${axisScale(endpoint).label}`;
     rightCaption.textContent = leftCaption.textContent;
-    viewStatus.textContent = `统一 ${getTarget(state.plot)!.name}`;
+    if (!target) {
+      explanation = `两图在同一空间中显示这批 ${source.name} 采样点。目标图显示当前强度下的处理结果，${state.preserve ? '点色保留输入色，便于跟踪同一个样本' : '点色显示当前强度下的输出色'}。`;
+    } else {
+      explanation = `两图共用 ${endpoint.name} 坐标轴。目标图从输入位置移向 ${targetName} 解码后的终点，点色和读数对应终点。无损转换时，两图点位重合。`;
+    }
+  } else {
+    explanation = compared
+      ? `两图显示同一批 ${source.name} 样本，对照图使用 ${compared.name} 坐标。`
+      : `源画布是 ${source.name} 的 ${state.density}×${state.density}×${state.density} 均匀采样点阵。`;
+    if (source.id === endpoint.id) {
+      explanation += `目标图也使用 ${endpoint.name} 坐标。`;
+    } else {
+      explanation += `目标图从源坐标移向 ${endpoint.name}，过渡帧隐藏数值轴与叠加边界。点色、目标读数和看点对应终点。`;
+    }
   }
+  reading.textContent = explanation + marked;
+  renderLegend();
+  updateMappingFrame();
+  exportSampleControl.hidden = !outsideAppearanceDomain.some(Boolean);
+  exportSampleSelect.value = state.exportSamples;
+  chromaView.hidden = endpoint.kind !== 'ycbcr' && compared?.kind !== 'ycbcr';
   strength.input.setAttribute('aria-label', isLook() ? '处理强度' : '映射进度');
   strength.element.querySelector('label')!.textContent = isLook()
     ? '处理强度'
@@ -474,9 +574,7 @@ function updateLabels() {
     ? figureTitle(activeFigure.id)
     : `${source.name} → ${targetName}`;
   const leftScale = axisScale(sourcePlotModel()).label;
-  const rightScale = axisScale(
-    getTarget(state.plot === 'native' ? state.target : state.plot) ?? source,
-  ).label;
+  const rightScale = axisScale(endpoint).label;
   conditions.textContent = [
     `${source.name} ${state.density}³ 均匀采样`,
     target
@@ -484,23 +582,39 @@ function updateLabels() {
       : state.target === 'lut'
         ? `3D LUT · ${state.interpolation === 'tetrahedral' ? '四面体' : '三线性'}插值`
         : '教学近似处理阶段',
-    state.plot === 'native'
-      ? '原生坐标'
-      : `统一 ${getTarget(state.plot)!.name}`,
+    state.plot === 'native' ? '端点原生坐标' : `统一 ${endpoint.name}`,
     leftScale === rightScale
       ? rightScale
-      : `左图${leftScale} · 右图${rightScale}`,
+      : `${compared ? '对照图' : '源图'}${leftScale} · 目标图${rightScale}`,
   ].join(' · ');
   document.title = `${heading.textContent} · ${stageOf(stage).name} · Chromatic Volume`;
+  const displayCount = `${outsideDisplay} 个目标点超出 ${displayName} 显示范围`;
+  if (target) {
+    let highlight = activeFigure?.highlight;
+    if (state.plot !== 'native')
+      highlight = `两侧使用同一组 ${endpoint.name} 坐标轴。映射进度到 100% 时，可通过点位和 XYZ 往返读数检查目标转换。`;
+    else if (!highlight) {
+      if (source.id === target.id)
+        highlight = `${source.name} → ${target.name} 为恒等映射，输入与目标的通道值相同。`;
+      else if (state.source === 'srgb' && !compared)
+        highlight = target.highlight;
+      else
+        highlight = `同一批 ${source.name} 采样转换为 ${target.name} 坐标。显示域外的样本保留其计算坐标。`;
+    }
+    if (modelHighlight.textContent !== highlight) {
+      modelHighlight.textContent = highlight ?? target.description;
+      linkReferences(modelHighlight);
+    }
+  }
   modelStatus.textContent = target
-    ? `${samples.length.toLocaleString('zh-CN')} 个采样点 · ${outputColors.filter((point) => !inDisplay(point, displayGamut, 1e-7)).length} 个目标点超出 ${displayName} 显示范围 · ${conversionLoss.filter(Boolean).length} 点在目标转换中损失颜色`
+    ? `${samples.length.toLocaleString('zh-CN')} 个采样点 · ${displayCount} · ${conversionLoss.filter(Boolean).length} 点在目标转换中损失颜色（相对 XYZ 往返容差 10⁻⁷）${appearanceDomainNote()}`
     : state.target === 'lut'
       ? lut
         ? lutReady()
-          ? `${clippedInputs} 点进入 LUT 前被 DOMAIN 钳制 · 统一 ${getTarget(state.plot)!.name}`
+          ? `${clippedInputs} 点进入 LUT 前被 DOMAIN 钳制 · ${displayCount}（当前强度） · 统一 ${getTarget(state.plot)!.name}`
           : '等待指定 LUT 输入 / 输出色域与 Gamma'
         : '尚未加载 LUT'
-      : '教学近似 · 非 Chromogen 原生算法';
+      : `教学近似 · 非 Chromogen 原生算法 · ${displayCount}（当前强度）`;
 }
 function format(value: number) {
   return Number.isFinite(value)
@@ -509,24 +623,32 @@ function format(value: number) {
 }
 function updateSample() {
   const note = document.querySelector('#plot-scale-note');
-  const plotModel = getTarget(
-    state.plot === 'native' ? state.target : state.plot,
-  );
-  if (note && plotModel)
-    note.textContent = ['hsl', 'hsv', 'hexcone'].includes(plotModel.kind)
+  if (note) {
+    const plotModel = endpointPlotModel();
+    const scale = ['hsl', 'hsv', 'hexcone'].includes(plotModel.kind)
       ? `${plotModel.layout} 图中距离不表示感知色差。`
       : state.equalAxes
-        ? `等单位轴比例：${plotModel.kind === 'lab' || plotModel.kind === 'lch' ? 'L*、a*、b* 均除以 200' : plotModel.kind === 'oklab' || plotModel.kind === 'oklch' ? 'L、a、b 均使用原始单位' : '笛卡尔坐标统一缩放'}。极坐标按圆柱展开；屏幕投影距离不是色差读数。`
+        ? `等单位轴比例 · ${['lab', 'lch', 'luv', 'lchuv'].includes(plotModel.kind) ? '明度与两个笛卡尔色度分量均除以 200' : plotModel.kind === 'oklab' || plotModel.kind === 'oklch' ? 'L、a、b 均使用原始单位' : '笛卡尔坐标统一缩放'}。屏幕投影距离随视角改变。`
         : plotModel.layout;
+    note.textContent = `终点标尺：${scale}`;
+  }
 
   const input = samples[selectedPoint];
   const output = targetCoordinates[selectedPoint];
   const target = getTarget(state.target);
   const warning = document.querySelector<HTMLElement>('#conversion-warning');
   if (warning) {
-    warning.hidden = !conversionLoss[selectedPoint];
-    warning.textContent =
-      '目标转换存在颜色损失：解码后不能还原输入色。点位和输出色样显示实际结果。';
+    const messages = [];
+    if (outsideAppearanceDomain[selectedPoint])
+      messages.push(
+        `${appearanceModels} 输入域外。此刺激超出 CIE 1931 2° 物理可实现范围，或产生负锥体响应。所列模型坐标仅供追踪数值外推。`,
+      );
+    if (conversionLoss[selectedPoint])
+      messages.push(
+        '目标转换存在颜色损失，输入与终点解码的相对 XYZ 超出往返容差。',
+      );
+    warning.hidden = messages.length === 0;
+    warning.textContent = messages.join(' ');
   }
   const labels = target?.channels ?? ['R', 'G', 'B'];
   document
@@ -536,6 +658,18 @@ function updateSample() {
   if (index) index.value = String(selectedPoint + 1);
   const inputValues = document.querySelector('#input-values');
   if (inputValues) inputValues.textContent = input.map(format).join(' / ');
+  const stageValues = document.querySelector('#stage-values');
+  if (stageValues) {
+    let rgb = sourceColors[selectedPoint];
+    for (const stage of state.stages) {
+      const next = applyStage(rgb, stage);
+      if (stage.id === state.selectedStage) {
+        stageValues.textContent = `${rgb.map(format).join(' / ')} → ${next.map(format).join(' / ')}`;
+        break;
+      }
+      rgb = next;
+    }
+  }
   const lutReadout = document.querySelector('#lut-input-values');
   if (lutReadout)
     lutReadout.textContent = lutReady()
@@ -620,6 +754,7 @@ function resample() {
 }
 function applyFigure(figure: VolumeFigure, push = false) {
   lastFigure = figure;
+  zoomMode = 'fixed';
   stopRotation();
   Object.assign(state, {
     compare: '',
@@ -629,8 +764,8 @@ function applyFigure(figure: VolumeFigure, push = false) {
     source: 'srgb',
     pointSize: 1,
     ...figure.state,
+    ...figure.view,
   });
-  if (figure.view) Object.assign(state, figure.view);
   resample();
   sourceSelect.value = state.source;
   densitySelect.value = String(state.density);
@@ -651,22 +786,32 @@ function clearFigure() {
   renderFigures();
 }
 function renderLegend() {
-  const items: [string, string][] = [];
-  if (state.overlayOptimal)
-    items.push([
-      optimalOverlay().color,
-      '最优色边界（等能白 E，经 Bradford 适配到 D65）',
-    ]);
-  if (state.overlayPointer)
-    items.push([
-      pointerOverlay().color,
-      'Pointer 色域（实测物体色，CIELAB L* 15–90）',
-    ]);
-  legend.hidden = !items.length;
+  const left = visibleOverlays(sourcePlotModel());
+  const overlays = [
+    ...new Set([...left, ...visibleOverlays(endpointPlotModel())]),
+  ];
+  // Name an endpoint-only boundary throughout the drag; its geometry is
+  // still drawn only in a defined coordinate system.
+  endpointLegendNote.hidden = left.length > 0 || overlays.length === 0;
+  // Look strength and stage parameters also update the model. Their input
+  // events should keep the existing legend entries when the overlays match.
+  if (
+    legendOverlays.length === overlays.length &&
+    overlays.every((overlay, i) => overlay === legendOverlays[i])
+  )
+    return;
+  legendOverlays = overlays;
+  legend.hidden = overlays.length === 0;
   legend.replaceChildren(
-    ...items.map(([color, label]) =>
-      el('span', {}, el('i', { style: `background:${color}` }), label),
+    ...overlays.map((overlay) =>
+      el(
+        'span',
+        {},
+        el('i', { style: `background:${overlay.color}` }),
+        overlay.name,
+      ),
     ),
+    endpointLegendNote,
   );
 }
 function renderOverlayControls() {
@@ -737,10 +882,26 @@ function sampleInspector() {
       : null,
     el(
       'span',
-      { class: 'eyebrow' },
-      state.target === 'lut' ? 'LUT 原始输出（100%）' : '目标坐标',
+      { class: 'eyebrow', id: 'coordinate-label' },
+      state.target === 'lut'
+        ? 'LUT 原始输出（100%）'
+        : state.target === 'stages'
+          ? '输出坐标 · 编码 sRGB（当前强度）'
+          : `终点坐标 · ${getTarget(state.target)!.name}`,
     ),
     el('dl', { id: 'coordinate-values' }),
+    state.target === 'stages'
+      ? el(
+          'div',
+          {},
+          el(
+            'span',
+            { class: 'eyebrow' },
+            `${stageDefinition(state.selectedStage).name} · 编码 sRGB 输入 → 输出（总强度混合前）`,
+          ),
+          el('code', { id: 'stage-values' }),
+        )
+      : null,
     getTarget(state.target)
       ? el('p', {
           id: 'conversion-warning',
@@ -873,16 +1034,16 @@ function renderInspector() {
   const content = el('div', { class: 'inspector-content model-inspector' });
   inspector.replaceChildren(content);
   if (target) {
-    const highlightText = el(
-      'p',
-      { class: 'figure-highlight' },
-      state.plot === 'native'
-        ? (activeFigure?.highlight ?? target.highlight ?? target.description)
-        : `两侧使用同一组 ${getTarget(state.plot)!.name} 坐标轴。映射进度到 100% 时，同一样本的两点若出现位移，可查看目标解码色样与往返损失提示。`,
-    );
-    linkReferences(highlightText);
+    const source = getTarget(state.source)!;
+    let route = `${source.name} → 线性光 / 必要白点适配 → ${target.name}`;
+    if (source.id === target.id) route = `${source.name} → 相同通道编码`;
+    else if (source.id === 'rec709' && target.id === 'ycbcr709')
+      route = 'BT.709 OETF R′G′B′ → BT.709 矩阵 → 浮点全范围 Y′、Cb、Cr';
+    else if (source.id === 'srgb') route = target.route;
+    else if (target.id === 'ycbcr-srgb')
+      route = `${source.name} → ${target.route}`;
     content.append(
-      highlightText,
+      modelHighlight,
       sampleInspector(),
       modelStatus,
       el(
@@ -901,19 +1062,13 @@ function renderInspector() {
           'div',
           { class: 'route-note' },
           el('span', { class: 'eyebrow' }, '转换路径'),
-          el(
-            'p',
-            {},
-            state.source === 'srgb'
-              ? target.route
-              : `${getTarget(state.source)!.name} → 传递函数 / 矩阵 / 必要白点适配 → ${target.name}`,
-          ),
+          el('p', {}, route),
         ),
         el('p', { class: 'inspector-hint', id: 'plot-scale-note' }),
         el(
           'p',
           { class: 'inspector-hint' },
-          `源：${getTarget(state.source)!.name}，参考白 ${getTarget(state.source)!.white}。${state.source === 'acescc' ? '采样 ACEScc 中对应线性 0–1 的编码范围。' : '各通道在 0–1 范围重新等距采样。'} 保留目标坐标；编码自身的负值或上限限制可能造成颜色损失，与最终 sRGB 着色裁剪分别报告。`,
+          `源 ${getTarget(state.source)!.name}，参考白 ${getTarget(state.source)!.white}。${state.source === 'acescc' ? '采样 ACEScc 中对应线性 0–1 的编码范围。' : '各通道在 0–1 范围重新等距采样。'} 保留目标坐标。编码限制可能造成往返损失，最终着色在 ${displayName} 中裁剪。`,
         ),
       ),
     );
@@ -933,10 +1088,9 @@ function renderInspector() {
         if (selected.size > 32 * 1024 * 1024)
           throw new Error('LUT 文件不能超过 32 MB。');
         const parsed = parseCube(await selected.text(), selected.name);
+        // Reattaching a shared file preserves the experiment's existing mix.
         lut = parsed;
         lutError = '';
-        state.strength = 1;
-        strength.set(1);
         if (state.target === 'lut') {
           renderInspector();
           updateModel();
@@ -999,7 +1153,7 @@ function renderInspector() {
       ),
     );
   } else {
-    const stage = state.stages.find((item) => item.id === selectedStage)!;
+    const stage = state.stages.find((item) => item.id === state.selectedStage)!;
     const definition = stageDefinition(stage.id);
     const index = state.stages.indexOf(stage);
     const stages = el(
@@ -1010,13 +1164,16 @@ function renderInspector() {
         const choice = button(
           `${String(i + 1).padStart(2, '0')} ${definition.name}`,
           () => {
-            selectedStage = item.id;
+            state.selectedStage = item.id;
             renderInspector();
             updateSample();
           },
           { class: 'compact-stage' },
         );
-        choice.setAttribute('aria-pressed', String(selectedStage === item.id));
+        choice.setAttribute(
+          'aria-pressed',
+          String(state.selectedStage === item.id),
+        );
         const enabled = el('input', {
           type: 'checkbox',
           checked: item.enabled,
@@ -1027,7 +1184,12 @@ function renderInspector() {
           renderInspector();
           updateModel();
         });
-        return el('li', { 'data-stage': item.id }, choice, enabled);
+        return el(
+          'li',
+          { 'data-stage': item.id },
+          choice,
+          el('label', { class: 'stage-enable' }, enabled),
+        );
       }),
     );
     const parameters = definition.parameters.map(
@@ -1069,6 +1231,7 @@ function renderInspector() {
     };
     content.append(
       stages,
+      sampleInspector(),
       el('h3', {}, definition.name),
       el('p', { class: 'stage-description' }, definition.description),
       el(
@@ -1176,7 +1339,6 @@ const reset = button(
   () => {
     Object.assign(state, defaultState());
     selectedPoint = (state.density - 1) * state.density ** 2;
-    selectedStage = 'saturation';
     applyFigure(lastFigure);
     notify(`已恢复「${figureTitle(lastFigure.id)}」的默认设置`);
   },
@@ -1221,7 +1383,7 @@ sourceSelect.addEventListener('change', () => {
 });
 const compareSelect = el(
   'select',
-  { id: 'compare', 'aria-label': '左侧对照模型' },
+  { id: 'compare', 'aria-label': '对照模型' },
   el('option', { value: '' }, '源色域'),
   ...colorTargets
     .filter((target) => !['rgb', 'log'].includes(target.kind))
@@ -1262,8 +1424,28 @@ const field = (label: string, control: HTMLSelectElement) =>
 const viewPresets = [
   { name: '等轴', yaw: Math.PI / 4, pitch: 0.57 },
   { name: '正视', yaw: 0, pitch: 0 },
-  { name: '俯视', yaw: 0, pitch: Math.PI / 2 - 0.08 },
+  { name: '俯视', yaw: 0, pitch: Math.PI / 2 },
 ];
+const chromaView = button(
+  '色度平面',
+  () => {
+    stopRotation();
+    Object.assign(state, VECTORSCOPE);
+    draw();
+  },
+  { class: 'segment' },
+);
+const exportSampleSelect = el(
+  'select',
+  { id: 'export-samples', 'aria-label': 'PNG 导出样本' },
+  el('option', { value: 'in-domain' }, '仅模型域内样本'),
+  el('option', { value: 'all' }, '全部样本（含域外外推）'),
+);
+const exportSampleControl = field('PNG 导出样本', exportSampleSelect);
+exportSampleSelect.addEventListener('change', () => {
+  state.exportSamples =
+    exportSampleSelect.value === 'all' ? 'all' : 'in-domain';
+});
 const cameraControls = el(
   'div',
   { class: 'figure-controls volume-controls' },
@@ -1283,9 +1465,10 @@ const cameraControls = el(
         { class: 'segment' },
       ),
     ),
+    chromaView,
   ),
   rotationButton,
-  el('span', { class: 'step-note' }, '拖动旋转 · 滚轮缩放'),
+  stepNote('拖动旋转 · 滚轮缩放', '横拖旋转 · 轻点选样 · 上下滑动翻页'),
 );
 advanced.append(
   el('summary', {}, icon('sliders'), '高级'),
@@ -1297,7 +1480,7 @@ advanced.append(
       { class: 'advanced-row' },
       field('源', sourceSelect),
       field('目标', targetSelect),
-      field('左侧', compareSelect),
+      field('对照', compareSelect),
       field('绘图', plotSelect),
       field('采样', densitySelect),
     ),
@@ -1306,6 +1489,16 @@ advanced.append(
     el(
       'div',
       { class: 'advanced-actions' },
+      exportSampleControl,
+      button(
+        '适合全部点',
+        () => {
+          zoomMode = 'fitted';
+          state.zoom = sharedFitZoom(views, volumeData());
+          draw();
+        },
+        { class: 'button subtle' },
+      ),
       button('导出对比图', exportImage, {
         icon: 'download',
         class: 'button subtle',
@@ -1338,6 +1531,40 @@ const lab = el('section', {
   class: 'lab figure-lab volume-lab',
   'aria-label': '色体积',
 });
+function exportPlotData() {
+  const data = volumeData();
+  let selection = selectedPoint;
+  let clipped = outsideDisplay;
+  let losses = conversionLoss.filter(Boolean).length;
+  if (
+    state.exportSamples === 'in-domain' &&
+    outsideAppearanceDomain.some(Boolean)
+  ) {
+    // The two panels and vector origins must retain the same original samples
+    // in the same order. The share link keeps the original one-based identifier.
+    const indices = outsideAppearanceDomain.flatMap((outside, i) =>
+      outside ? [] : [i],
+    );
+    for (const panel of data) {
+      panel.positions = indices.map((i) => panel.positions[i]);
+      panel.colors = indices.map((i) => panel.colors[i]);
+      const origins = panel.origins;
+      if (origins) panel.origins = indices.map((i) => origins[i]);
+    }
+    selection = indices.indexOf(selectedPoint);
+    clipped = indices.filter(
+      (i) => !inDisplay(outputColors[i], displayGamut, 1e-7),
+    ).length;
+    losses = indices.filter((i) => conversionLoss[i]).length;
+  }
+  return {
+    data,
+    selected: selection < 0 ? null : selection,
+    clipped,
+    losses,
+    count: data[0].positions.length,
+  };
+}
 function exportImage() {
   if (state.target === 'lut' && !lutReady()) {
     notify('请先导入 LUT 并指定输入输出色域和 Gamma。');
@@ -1365,19 +1592,43 @@ function exportImage() {
     55,
   );
   const sourcePlot = sourcePlotModel();
-  const targetPlot = state.plot === 'native' ? state.target : state.plot;
+  const rightPlot = destinationPlotModel();
   ctx.font = '13px sans-serif';
   ctx.fillText(`PLOT: ${sourcePlot.name}`, 40, 82, 760);
-  ctx.fillText(`PLOT: ${getTarget(targetPlot)!.name}`, 840, 82, 720);
-  [leftCanvas, rightCanvas].forEach((source, index) => {
-    const ratio = Math.min(760 / source.width, 690 / source.height);
-    ctx.drawImage(
-      source,
-      40 + index * 800 + (760 - source.width * ratio) / 2,
-      90 + (690 - source.height * ratio) / 2,
-      source.width * ratio,
-      source.height * ratio,
-    );
+  ctx.fillText(
+    `PLOT: ${rightPlot?.name ?? '坐标过渡示意（无数值轴）'}`,
+    840,
+    82,
+    720,
+  );
+  // Repaint both panels at the export resolution. The advanced drawer changes
+  // the live canvas height, so copying its bitmap would also copy its crop.
+  const plot = exportPlotData();
+  const camera = { ...state };
+  const panels = plot.data.map(() => {
+    const surface = document.createElement('canvas');
+    surface.width = 740;
+    surface.height = 640;
+    return new VolumeView(surface, camera);
+  });
+  const omitted = samples.length - plot.count;
+  // An all-points fit in the live view may be orders of magnitude too small
+  // for the physical subset. Frame that subset afresh at export resolution.
+  camera.zoom = sharedFitZoom(
+    panels,
+    plot.data,
+    omitted ? MAX_ZOOM : state.zoom,
+  );
+  panels.forEach((panel, i) => {
+    panel.draw(plot.data[i], plot.selected);
+    const x = 40 + i * 800;
+    ctx.drawImage(panel.canvas, x, 92);
+    visibleOverlays(i === 0 ? sourcePlot : rightPlot).forEach((overlay, j) => {
+      ctx.fillStyle = overlay.color;
+      ctx.fillRect(x, 751 + 22 * j, 16, 2);
+      ctx.fillStyle = '#eeeff4';
+      ctx.fillText(overlay.name, x + 24, 756 + 22 * j, 695);
+    });
   });
   if (state.target === 'lut') {
     ctx.font = '13px sans-serif';
@@ -1394,7 +1645,9 @@ function exportImage() {
   }
   ctx.font = '13px sans-serif';
   const leftScale = axisScale(sourcePlot).english;
-  const rightScale = axisScale(getTarget(targetPlot)!).english;
+  const rightScale = rightPlot
+    ? axisScale(rightPlot).english
+    : 'Transition (no numeric axes)';
   const axisMode =
     leftScale === rightScale
       ? rightScale
@@ -1409,15 +1662,30 @@ function exportImage() {
   ];
   if (state.target === 'lut')
     metadata.push(state.interpolation, `DOMAIN clamped: ${clippedInputs}`);
-  else if (!isLook())
-    metadata.push(`Color loss: ${conversionLoss.filter(Boolean).length}`);
+  else if (!isLook()) metadata.push(`Color loss: ${plot.losses}`);
   ctx.fillText(metadata.join(' | '), 40, 835, 1520);
   ctx.fillStyle = '#a0a3ae';
   ctx.font = '16px sans-serif';
   ctx.fillText(
-    `${samples.length} ${getTarget(state.source)!.name} samples | ${isLook() ? 'Look strength' : 'Plot morph'}: ${Math.round(state.strength * 100)}% | ${getTarget(state.target)?.white ?? 'RGB response'}`,
+    `${plot.count} ${getTarget(state.source)!.name} samples | ${isLook() ? 'Look strength' : 'Plot morph'}: ${Math.round(state.strength * 100)}% | ${getTarget(state.target)?.white ?? 'RGB response'}`,
     40,
     865,
+  );
+  ctx.font = '13px sans-serif';
+  const sampleNote = omitted
+    ? `${appearanceModels} 域内 ${plot.count}/${samples.length} · 已省略 ${omitted} 个域外样本`
+    : `完整点阵${appearanceDomainNote()}`;
+  ctx.fillText(
+    `${sampleNote} · 两侧共用缩放 · 选中 #${selectedPoint + 1}${plot.selected === null ? '（域外，未绘制）' : ''} · 图中 ${plot.clipped} 个输出点超出 ${displayName} 显示范围`,
+    40,
+    887,
+    1520,
+  );
+  const shareUrl = stateUrl(
+    state,
+    location.origin,
+    selectedPoint + 1,
+    displayOverride,
   );
   canvas.toBlob((blob) => {
     if (!blob) {
@@ -1438,7 +1706,7 @@ function exportImage() {
     const standalone = el(
       'a',
       {
-        href: stateUrl(state, location.origin),
+        href: shareUrl,
         target: '_blank',
         rel: 'noopener',
         class: 'button',
@@ -1472,7 +1740,7 @@ export function mountLab(figureId: string | null) {
     (id) => applyFigure(figureOf(id)!, true),
   );
   lab.append(
-    stageNav(stage),
+    stageNav(stage, nav.mobile),
     el(
       'div',
       { class: 'figure-workspace' },
@@ -1487,7 +1755,6 @@ export function mountLab(figureId: string | null) {
         el(
           'div',
           { class: 'figure-heading' },
-          nav.mobile,
           el('div', { class: 'figure-title-row' }, heading),
           conditions,
           reading,
@@ -1539,7 +1806,9 @@ export function mountLab(figureId: string | null) {
     lastTime = 0;
     if (!document.hidden) draw();
   });
-  window.addEventListener('pagehide', () => {
+  window.addEventListener('pagehide', (event) => {
+    // Back/forward restores the same canvases, input handlers and export URL.
+    if (event.persisted) return;
     views.forEach((view) => view.destroy());
     cancelAnimationFrame(animationFrame);
     if (exportUrl) URL.revokeObjectURL(exportUrl);

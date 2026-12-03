@@ -80,7 +80,28 @@ function latticeFigure(spec: LatticeSpec) {
         track({ label: `节点 ${r}·${g}·${b}`, u: nodes[node] });
       },
     );
-    const status = el('p', { class: 'figure-stage-label' });
+    const caption = (
+      progress: number,
+      lattice: ReturnType<typeof interpolate>,
+    ) => {
+      const values = spec.readout?.(progress, lattice.positions);
+      return values ? `${lattice.label} · ${values}` : lattice.label;
+    };
+    const liveCaption = el('span', {});
+    // Endpoints and the transition between each adjacent pair have different
+    // captions. Let their actual wrapped text size the slot at every viewport.
+    const phases = spec.keyframes.flatMap((_, i) => (i ? [i - 0.5, i] : [0]));
+    const status = el(
+      'p',
+      { class: 'figure-stage-label lattice-status' },
+      liveCaption,
+      ...phases.map((phase) =>
+        el('span', {
+          'aria-hidden': 'true',
+          'data-caption': caption(phase, interpolate(phase)),
+        }),
+      ),
+    );
     const trackInfo = el('div', { class: 'readout-list' });
     const centre = (p: Vec3) => p.map((v) => v - 0.5) as Vec3;
     function draw() {
@@ -130,8 +151,8 @@ function latticeFigure(spec: LatticeSpec) {
         ],
       };
       view.draw(data, null);
-      const values = spec.readout?.(t, current.positions);
-      status.textContent = `${current.label}${values ? ` · ${values}` : ''}`;
+      const text = caption(t, current);
+      if (liveCaption.textContent !== text) liveCaption.textContent = text;
       canvas.setAttribute(
         'aria-description',
         `${current.label}；坐标轴：${current.axes.join('、')}`,
@@ -235,7 +256,13 @@ function latticeFigure(spec: LatticeSpec) {
         ),
         stepNote('或点击画布上任一节点'),
       ),
-      step('视角', stepNote('拖动旋转 · 方向键 · 加减号缩放')),
+      step(
+        '视角',
+        stepNote(
+          '拖动旋转 · 方向键 · 加减号缩放',
+          '横向拖动旋转，上下滑动翻页',
+        ),
+      ),
     );
     readout.append(status, trackInfo);
     track(tracked);
@@ -337,7 +364,7 @@ const rgcSpec: LatticeSpec = {
 
 export const transformLattices = {
   aces: toneFigure('ACES 2.0', aces2),
-  agx: toneFigure('AgX', agx),
+  agx: toneFigure('Minimal AgX', agx),
   rgc: rgcSpec,
 };
 
@@ -367,7 +394,7 @@ const figures: FigureDef[] = [
     conditions:
       'inset → log₂ [−12.47, +4.03] EV → 6 次多项式 → outset · sRGB 编码',
     reading:
-      '每个点是一个场景颜色，9×9×9 个，在每通道 ±6.5 EV 内均匀取样。输出状态把每个点画在它经 AgX 后的显示 R′G′B′ 坐标上，点色即输出颜色；虚线框是坐标 0–1 的范围。白色连线标出被跟踪颜色从输入到输出的位移。',
+      '每个点是一个场景颜色，9×9×9 个，在每通道 ±6.5 EV 内均匀取样。输出状态把每个点画在它经 Minimal AgX 后的显示 R′G′B′ 坐标上，点色即输出颜色；虚线框是坐标 0–1 的范围。白色连线标出被跟踪颜色从输入到输出的位移。',
     grade: 'approximate',
     highlight:
       '在 CG 与实拍合成的显示流程中，高光外观取决于所用显示变换。此处 Minimal AgX 通过 inset、log₂ 曲线和 outset 改变通道关系，高曝光趋向近白色。与「ACES 2.0 输出变换」对照去饱和路径和色相走向；这组测试色不能替代完整镜头的外观评估。',

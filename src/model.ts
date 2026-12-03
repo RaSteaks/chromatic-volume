@@ -1,5 +1,7 @@
 import type { LutEncoding } from './color-management';
 export type Vec3 = [number, number, number];
+export const MIN_ZOOM = 0.01;
+export const MAX_ZOOM = 1.65;
 export type StageId =
   | 'saturation'
   | 'crosstalk'
@@ -43,6 +45,8 @@ export interface LabState {
   lutInput: LutEncoding;
   lutOutput: LutEncoding;
   stages: Stage[];
+  selectedStage: StageId;
+  exportSamples: 'in-domain' | 'all';
   strength: number;
   density: number;
   target: string;
@@ -311,6 +315,8 @@ export function defaultState(): LabState {
     equalAxes: true,
     flatColors: true,
     stages: createStages(),
+    selectedStage: 'saturation',
+    exportSamples: 'in-domain',
     strength: 1,
     density: 9,
     source: 'srgb',

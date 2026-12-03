@@ -1,15 +1,18 @@
 import { gamuts, transfers } from './color-management';
+import type { DisplayGamut } from './display';
 import { colorSources, getTarget } from './targets';
 import {
   clamp,
   defaultState,
   definitions,
+  MIN_ZOOM,
+  MAX_ZOOM,
   type LabState,
   type Stage,
 } from './model';
 
 export function encodeState(state: LabState): string {
-  return JSON.stringify({ v: 1, ...state });
+  return JSON.stringify({ ...state, v: 2 });
 }
 
 // Shared URLs are the only untrusted model boundary. Validate the complete shape once.
@@ -23,7 +26,7 @@ export function decodeState(serialized: string): LabState | null {
   }
   if (
     !isRecord(parsed) ||
-    parsed.v !== 1 ||
+    (parsed.v !== 1 && parsed.v !== 2) ||
     !Array.isArray(parsed.stages) ||
     parsed.stages.length !== definitions.length
   )
@@ -52,6 +55,16 @@ export function decodeState(serialized: string): LabState | null {
   }
   const state = defaultState();
   state.stages = stages;
+  if (parsed.selectedStage !== undefined) {
+    const selected = stages.find((stage) => stage.id === parsed.selectedStage);
+    if (!selected) return null;
+    state.selectedStage = selected.id;
+  }
+  if (parsed.exportSamples !== undefined) {
+    if (parsed.exportSamples !== 'in-domain' && parsed.exportSamples !== 'all')
+      return null;
+    state.exportSamples = parsed.exportSamples;
+  }
   if (parsed.interpolation !== undefined) {
     if (
       parsed.interpolation !== 'trilinear' &&
@@ -112,8 +125,8 @@ export function decodeState(serialized: string): LabState | null {
   const bounds = {
     strength: [0, 1],
     yaw: [-Math.PI * 2, Math.PI * 2],
-    pitch: [-1.5, 1.5],
-    zoom: [0.55, 1.65],
+    pitch: [-Math.PI / 2, Math.PI / 2],
+    zoom: [0, MAX_ZOOM],
     pointSize: [0.5, 1.6],
   } as const;
   for (const key of Object.keys(bounds) as (keyof typeof bounds)[]) {
@@ -121,14 +134,22 @@ export function decodeState(serialized: string): LabState | null {
     if (typeof value !== 'number' || !Number.isFinite(value)) return null;
     state[key] = clamp(value, ...bounds[key]);
   }
+  // A shared fit can be smaller than the ordinary manual zoom range for
+  // very extended colour coordinates. A zero scale cannot project a figure.
+  if (state.zoom === 0) state.zoom = MIN_ZOOM;
+  // Published v1 states used the BT.709 matrix on sRGB code values in either
+  // native panel. Keep that definition on replay and on subsequent v2 shares.
+  const sharedModel = (id: unknown) =>
+    parsed.v === 1 && id === 'ycbcr709' ? 'ycbcr-srgb' : id;
+  const target = sharedModel(parsed.target);
   if (
     ![5, 9, 13].includes(Number(parsed.density)) ||
-    typeof parsed.target !== 'string' ||
-    (!getTarget(parsed.target) && !['stages', 'lut'].includes(parsed.target))
+    typeof target !== 'string' ||
+    (!getTarget(target) && !['stages', 'lut'].includes(target))
   )
     return null;
   state.density = Number(parsed.density);
-  state.target = parsed.target as string;
+  state.target = target;
   if (['lut', 'stages'].includes(state.target) && state.plot === 'native')
     state.plot = 'oklab';
   for (const key of ['preserve', 'vectors', 'axes'] as const) {
@@ -142,20 +163,26 @@ export function decodeState(serialized: string): LabState | null {
     state[key] = parsed[key];
   }
   if (parsed.compare !== undefined) {
-    if (
-      typeof parsed.compare !== 'string' ||
-      (parsed.compare !== '' && !getTarget(parsed.compare))
-    )
+    const compare = sharedModel(parsed.compare);
+    if (typeof compare !== 'string' || (compare !== '' && !getTarget(compare)))
       return null;
-    state.compare = parsed.compare;
+    state.compare = compare;
   }
   return state;
 }
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-export function stateUrl(state: LabState, origin: string): string {
+export function stateUrl(
+  state: LabState,
+  origin: string,
+  sampleNumber?: number,
+  display?: DisplayGamut,
+): string {
   const url = new URL('/', origin);
   url.searchParams.set('state', encodeState(state));
+  if (sampleNumber !== undefined)
+    url.searchParams.set('sample', String(sampleNumber));
+  if (display) url.searchParams.set('display', display);
   return url.href;
 }

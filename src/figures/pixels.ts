@@ -1,4 +1,5 @@
 import { el } from '../dom';
+import { canvasSettings, displayChannels } from '../display';
 import type { Vec3 } from '../model';
 import { bayerChannel, simulateBayer } from '../science/bayer';
 import '../targets';
@@ -123,7 +124,7 @@ const toYcc = ([r, g, b]: Vec3): Vec3 => {
 const fromYcc = ([y, cb, cr]: Vec3): Vec3 => {
   const r = y + 1.5748 * cr,
     b = y + 1.8556 * cb;
-  return [r, (y - KR * r - KB * b) / KG, b].map(clip) as Vec3;
+  return [r, (y - KR * r - KB * b) / KG, b];
 };
 const decode = (v: number) =>
   v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
@@ -161,10 +162,16 @@ function subsampling({ host, controls, readout }: FigureContext) {
         return [cb / n, cr / n] as [number, number];
       }),
     );
+    let clippedPixels = 0;
     const rebuilt = ycc.map((row, y) =>
-      row.map(([l], x) => fromYcc([l, ...chroma[y][x]])),
+      row.map(([l], x) => {
+        const rgb = fromYcc([l, ...chroma[y][x]]);
+        // Ignore matrix roundoff at the unit endpoints when counting clipped pixels.
+        if (rgb.some((v) => v < -1e-10 || v > 1 + 1e-10)) clippedPixels++;
+        return rgb.map(clip) as Vec3;
+      }),
     );
-    return { chroma, rebuilt };
+    return { chroma, rebuilt, clippedPixels };
   };
   const plot = createCanvas(
     host,
@@ -173,13 +180,13 @@ function subsampling({ host, controls, readout }: FigureContext) {
       const { chroma, rebuilt } = reconstruct();
       const luma = ycc.map((row) => row.map(([y]) => [y, y, y] as Vec3));
       const chromaOnly = chroma.map((row) =>
-        row.map(([cb, cr]) => fromYcc([0.6, cb, cr])),
+        row.map(([cb, cr]) => fromYcc([0.6, cb, cr]).map(clip) as Vec3),
       );
       const L = layout(width, height, W, H, 2, 2);
       const panels: [string, Image, number, number][] = [
         ['原图', source, 0, 0],
         [`重建（${scheme.name}）`, rebuilt, 1, 0],
-        ['亮度 Y′：每个像素都保留', luma, 0, 1],
+        ['存储的 Y′ 平面（全分辨率）', luma, 0, 1],
         [`色度 Cb/Cr：每 ${bw}×${bh} 像素共用一个`, chromaOnly, 1, 1],
       ];
       for (const [title, image, col, row] of panels) {
@@ -215,14 +222,18 @@ function subsampling({ host, controls, readout }: FigureContext) {
     '色度抽样网格',
   );
   const update = () => {
-    // Non-constant luminance: Y′ is kept, but linear Y of the rebuilt pixels changes.
-    const { rebuilt } = reconstruct();
+    const { rebuilt, clippedPixels } = reconstruct();
+    let maxLumaChange = 0;
     let worst = 0,
       total = 0,
       count = 0;
     source.forEach((row, y) =>
       row.forEach((rgb, x) => {
         const error = Math.abs(linearY(rebuilt[y][x]) - linearY(rgb));
+        maxLumaChange = Math.max(
+          maxLumaChange,
+          Math.abs(toYcc(rebuilt[y][x])[0] - ycc[y][x][0]),
+        );
         worst = Math.max(worst, error);
         total += error;
         if (error > 0.01) count++;
@@ -236,12 +247,17 @@ function subsampling({ host, controls, readout }: FigureContext) {
         `${scheme.rate} 样本/像素，数据量为 4:4:4 的 ${Math.round((scheme.rate / 3) * 100)}%`,
       ),
       readoutTable(
-        ['线性亮度 Y 误差', ''],
+        ['裁剪后线性 Y 绝对误差（相对参考白）', ''],
         [
           ['最大', `${(worst * 100).toFixed(1)}%`],
           ['平均', `${((total / (W * H)) * 100).toFixed(2)}%`],
           ['> 1% 的像素', `${count} / ${W * H}`],
         ],
+      ),
+      el(
+        'span',
+        {},
+        `重建 RGB 裁剪 ${clippedPixels} / ${W * H} 像素。由裁剪后的 RGB 重算 Y′，最大绝对变化 ${maxLumaChange.toFixed(5)}。`,
       ),
     );
     plot.redraw();
@@ -270,6 +286,7 @@ function bitDepth({ host, controls, readout }: FigureContext) {
   let stretch = true;
   let codeRange: CodeRange = 'full';
   const info = el('div', { class: 'readout-list' });
+  const drawnLevels = el('span');
   readout.append(info);
   /** Quantize a normalized signal to n-bit codes in the chosen range and back. */
   const quantize = (v: number, bits: number) => {
@@ -291,18 +308,34 @@ function bitDepth({ host, controls, readout }: FigureContext) {
         ['8-bit', 8],
         ['10-bit', 10],
       ];
-      const n = Math.max(2, Math.floor(w));
-      rows.forEach(([name, bits], r) => {
+      // putImageData writes exact backing pixels, so fractional device scale
+      // cannot introduce antialiased gray levels between adjacent codes.
+      const scale = ctx.getTransform().a;
+      const x0 = Math.round(left * scale);
+      const n = Math.max(1, Math.round((left + w) * scale) - x0);
+      const counts = rows.map(([name, bits], r) => {
         const y = 30 + r * (rowH + 24);
+        const y0 = Math.round(y * scale);
+        const h = Math.max(1, Math.round((y + rowH) * scale) - y0);
+        const image = ctx.createImageData(n, h, canvasSettings);
+        const scanline = image.data.subarray(0, n * 4);
+        const grayCodes = new Set<string>();
         for (let i = 0; i < n; i++) {
-          const v = range[0] + ((range[1] - range[0]) * i) / (n - 1);
+          const v = range[0] + ((range[1] - range[0]) * i) / Math.max(1, n - 1);
           let q = quantize(v, bits);
           if (stretch) q = (q - range[0]) / (range[1] - range[0]);
-          ctx.fillStyle = css([q, q, q].map(clip) as Vec3);
-          ctx.fillRect(left + i, y, 1.5, rowH);
+          const channels = displayChannels([q, q, q]);
+          grayCodes.add(channels.join(','));
+          scanline.set(channels, i * 4);
+          scanline[i * 4 + 3] = 255;
         }
+        for (let line = 1; line < h; line++)
+          image.data.set(scanline, line * scanline.length);
+        ctx.putImageData(image, x0, y0);
         label(ctx, name, left - 10, y + rowH / 2, INK.bright, 'right', 12);
+        return `${name} 行 ${grayCodes.size} 级`;
       });
+      drawnLevels.textContent = `当前色带的 8-bit 显示灰级数 · ${counts.join('，')}`;
       // Staircase of code values over a short stretch of the ramp.
       const top = 30 + 2 * (rowH + 24) + 10;
       const f = frame(width, height - top, [0, 1], [0, 1], {
@@ -317,7 +350,7 @@ function bitDepth({ host, controls, readout }: FigureContext) {
         xTicks: ticks(0, 1, 0.25),
         yTicks: ticks(0, 1, 0.25),
         xLabel: '渐变位置（局部放大）',
-        yLabel: '编码值',
+        yLabel: '量化后信号（局部归一）',
         xFormat: (v) => `${Math.round(v * 100)}%`,
         yFormat: () => '',
       });
@@ -368,13 +401,14 @@ function bitDepth({ host, controls, readout }: FigureContext) {
         {},
         `信号 ${range[0].toFixed(2)}–${range[1].toFixed(2)} · ${codeRange === 'full' ? 'Full' : 'Legal'} range`,
       ),
-      readoutTable(['', '码值', '级数', '每级'], [row(8), row(10)]),
+      readoutTable(['', '原始码值', '原始级数', '每级'], [row(8), row(10)]),
+      drawnLevels,
       el(
         'span',
         { class: 'muted' },
-        stretch
-          ? '显示前把该区间拉伸到全黑—全白，台阶按比例放大。'
-          : '未拉伸：屏幕输出通常为 8-bit，10-bit 行会被再次量化。',
+        stretch && range[0] !== 0
+          ? '信号量化后先拉伸到全黑—全白，再绘入固定 8-bit 色带。'
+          : '原样显示。两行均量化到固定 8-bit 显示通道。',
       ),
     );
     plot.redraw();
@@ -505,16 +539,17 @@ function bayer({ host, controls, readout }: FigureContext) {
 const figures: FigureDef[] = [
   {
     id: 'subsampling',
-    conditions: 'BT.709 Y′CbCr（非恒定亮度）· 块平均 · 最近邻重建',
+    conditions:
+      'sRGB 编码测试图 · BT.709 色差矩阵 · 浮点全范围 · 块平均与最近邻重建',
     reading:
-      '四格是同一张 24×16 像素测试图：原图、按所选方式抽样后的重建、每个像素都保留的亮度 Y′、以及被相邻像素共用的色度 Cb/Cr（方框是一个共用块）。',
+      '四格分别显示原图、裁剪到 sRGB 后的重建图、全分辨率存储的 Y′ 平面和色度平面。方框标出共用一个 Cb/Cr 对的像素。',
     grade: 'illustrative',
     highlight:
       '观察字幕彩边、霓虹细线或绿幕边缘时，要留意色度分辨率。切换 4:4:4、4:2:2 与 4:2:0，比较测试图边缘的变化：即使编码亮度 Y′ 保留，重建后的线性亮度 Y 仍可能改变。这里用块平均与最近邻重建说明机制，不对应某种具体编码器。',
     provenance: {
       data: '程序生成的测试图',
       domain:
-        'BT.709 系数作用于 sRGB 编码值；亮度误差在解码后的线性 sRGB 中计算',
+        'BT.709 系数直接作用于 sRGB 编码值。色度抽样保留存储的 Y′。重建 RGB 逐通道裁剪后重新计算 Y′，线性 Y 误差在 sRGB 解码后以参考白 Y = 1 为标尺。',
       approximation:
         '下采样为块平均，上采样为最近邻；实际编码器的滤波器使块感更轻，但亮度误差机制相同',
       reference:
@@ -524,7 +559,8 @@ const figures: FigureDef[] = [
   },
   {
     id: 'bit-depth',
-    conditions: '均匀量化 · 8 / 10-bit · Full / Legal range',
+    conditions:
+      '信号均匀量化 8 / 10-bit · Full / Legal range · 色带输出固定 8-bit',
     reading:
       '两条灰阶是同一段信号分别按 8-bit 和 10-bit 量化的结果；下方阶梯图是这段信号最前面 8% 的码值，橙色为 8-bit，绿色为 10-bit，虚线为未量化的理想值。',
     grade: 'illustrative',
@@ -534,7 +570,7 @@ const figures: FigureDef[] = [
       domain:
         '对归一化信号直接量化；Legal range 取 BT.709 / BT.2100 窄范围 16–235（8-bit）、64–940（10-bit）',
       approximation:
-        '屏幕通常只输出 8-bit，因此先量化再拉伸局部范围模拟差别；未加抖动',
+        '应用将色带颜色量化为 8-bit。局部对比模式在显示量化前拉伸信号，未加抖动。',
       reference: 'ITU-R BT.709、BT.2100',
     },
     mount: bitDepth,
@@ -552,7 +588,7 @@ const figures: FigureDef[] = [
       domain:
         '先解码为线性光，再做 RGGB 采样与插值，显示时编码回 sRGB；误差 ×4 与 PSNR 在 sRGB 编码域计算',
       approximation:
-        '真实相机与 RAW 软件使用梯度或频域自适应算法，并含抗混叠滤镜',
+        '实际去马赛克算法因相机和 RAW 软件而异，光学低通滤镜的有无取决于机型。',
       reference: 'Bayer, US Patent 3,971,065, 1976',
     },
     mount: bayer,

@@ -1,4 +1,4 @@
-import { el } from './dom';
+import { el, icon } from './dom';
 
 /**
  * Where a figure's code lives: the colour-volume workbench (`volume`) or one
@@ -6,7 +6,13 @@ import { el } from './dom';
  * figure of the other kind is a plain link.
  */
 export type FigureModule =
-  'volume' | 'transform' | 'chromaticity' | 'spectrum' | 'curves' | 'pixels';
+  | 'volume'
+  | 'transform'
+  | 'chromaticity'
+  | 'spectrum'
+  | 'curves'
+  | 'pixels'
+  | 'perception';
 export type PlotModule = Exclude<FigureModule, 'volume'>;
 export interface FigureEntry {
   id: string;
@@ -43,6 +49,7 @@ export const stages: Stage[] = [
         name: '光源',
         figures: [
           f('spectrum', 'blackbody', '黑体辐射'),
+          f('spectrum', 'light-mixture', '双光源加色混合'),
           f('spectrum', 'metamerism', '同色异谱'),
           f('spectrum', 'tm30', 'TM-30 色矢量图'),
         ],
@@ -93,8 +100,15 @@ export const stages: Stage[] = [
           f('chromaticity', 'hue-lines', '等色相线：CIELAB 与 Oklab'),
           f('volume', 'ipt', 'IPT 对照 Oklab'),
           f('volume', 'luv-lab', 'CIELUV 对照 CIELAB'),
-          f('volume', 'lms', 'LMS 视锥响应'),
+          f('volume', 'lms', 'LMS 视锥响应（HPE 近似）'),
           f('chromaticity', 'macadam', 'MacAdam 椭圆'),
+        ],
+      },
+      {
+        name: '视觉实验',
+        figures: [
+          f('perception', 'chromatic-adaptation', '色适应与负后像'),
+          f('perception', 'simultaneous-contrast', '同时明度对比'),
         ],
       },
       {
@@ -115,13 +129,14 @@ export const stages: Stage[] = [
         figures: [
           f('curves', 'tonemap', '色调映射曲线'),
           f('transform', 'aces', 'ACES 2.0 输出变换'),
-          f('transform', 'agx', 'AgX'),
+          f('transform', 'agx', 'Minimal AgX'),
         ],
       },
       {
         name: '编码与 HDR',
         figures: [
           f('curves', 'transfer', '传递函数'),
+          f('perception', 'luminance-discrimination', 'HDR 亮度辨别'),
           f('volume', 'jzazbz', 'Jzazbz：HDR 均匀空间'),
           f('volume', 'zcam', 'ZCAM：HDR 色貌模型'),
         ],
@@ -129,7 +144,7 @@ export const stages: Stage[] = [
       {
         name: '视频信号',
         figures: [
-          f('volume', 'ycbcr', 'Y′CbCr：亮度与色度分布'),
+          f('volume', 'ycbcr', 'BT.709 Y′CbCr（OETF，全范围）'),
           f('pixels', 'subsampling', '色度抽样'),
           f('pixels', 'bit-depth', '位深与色带'),
         ],
@@ -167,8 +182,8 @@ export function requestedFigure(params: URLSearchParams) {
   );
 }
 
-/** The three pipeline stages. Each opens on its first figure. */
-export function stageNav(current: StageId) {
+/** Stage links and, on small screens, the current stage's native figure picker. */
+export function stageNav(current: StageId, mobile: HTMLSelectElement) {
   return el(
     'nav',
     { class: 'stage-nav', 'aria-label': '制作流程' },
@@ -187,6 +202,7 @@ export function stageNav(current: StageId) {
         stage.name,
       ),
     ]),
+    el('label', { class: 'figure-picker' }, '图例', icon('down'), mobile),
   );
 }
 
@@ -228,10 +244,11 @@ export function figureNav(
       ),
     ),
   );
-  // On a phone the list becomes one native select.
+  // The sticky mobile bar keeps the grouped menu available below the chart.
   const mobile = el(
     'select',
     { class: 'figure-mobile', 'aria-label': '选择图例' },
+    el('option', { value: '', disabled: true, hidden: true }, '自定义设置'),
     ...groups.map((group) =>
       el(
         'optgroup',
@@ -244,8 +261,13 @@ export function figureNav(
   );
   mobile.addEventListener('change', () => {
     const entry = findFigure(mobile.value)!;
-    if (local(entry)) onSelect(entry.id);
-    else location.assign(figureHref(entry.id));
+    if (!local(entry)) {
+      location.assign(figureHref(entry.id));
+      return;
+    }
+    onSelect(entry.id);
+    // An in-place selection from the readout should reveal the new figure's title.
+    window.scrollTo(0, 0);
   });
   return {
     list,

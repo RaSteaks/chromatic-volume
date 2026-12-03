@@ -71,6 +71,7 @@ const loaders: Record<PlotModule, () => Promise<FigureGroup[]>> = {
   spectrum: () => import('./spectrum').then((m) => m.groups),
   curves: () => import('./curves').then((m) => m.groups),
   pixels: () => import('./pixels').then((m) => m.groups),
+  perception: () => import('./perception').then((m) => m.groups),
 };
 
 /**
@@ -159,7 +160,7 @@ export function mountFigures(
       el(
         'section',
         { class: 'lab figure-lab', 'aria-label': stageOf(stage).name },
-        stageNav(stage),
+        stageNav(stage, nav.mobile),
         el(
           'div',
           { class: 'figure-workspace' },
@@ -174,7 +175,6 @@ export function mountFigures(
             el(
               'div',
               { class: 'figure-heading' },
-              nav.mobile,
               el('div', { class: 'figure-title-row' }, title, titleGrade),
               conditions,
               reading,
@@ -209,7 +209,10 @@ export function mountFigures(
       render();
     }
   });
-  window.addEventListener('pagehide', () => unmount?.());
+  window.addEventListener('pagehide', (event) => {
+    // A history-cache restore resumes this same figure, including its observers and controls.
+    if (!event.persisted) unmount?.();
+  });
 }
 
 export function gradeTag(grade: FigureGrade) {

@@ -6,8 +6,16 @@ import { groups as chromaticity } from '../src/figures/chromaticity';
 import { groups as spectrum } from '../src/figures/spectrum';
 import { groups as curves } from '../src/figures/curves';
 import { groups as pixels } from '../src/figures/pixels';
+import { groups as perception } from '../src/figures/perception';
 
-const modules = { transform, chromaticity, spectrum, curves, pixels };
+const modules = {
+  transform,
+  chromaticity,
+  spectrum,
+  curves,
+  pixels,
+  perception,
+};
 
 describe('stage catalogue', () => {
   it('lists every figure definition exactly once, under its own module', () => {

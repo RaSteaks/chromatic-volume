@@ -65,13 +65,26 @@ export function button(
   item.addEventListener('click', onClick);
   return item;
 }
+/** Keep the instructions beside the chart appropriate to the primary input device. */
+export function stepNote(text: string, touchText?: string) {
+  return el(
+    'span',
+    { class: 'step-note' },
+    ...(touchText
+      ? [
+          el('span', { class: 'pointer-hint' }, text),
+          el('span', { class: 'touch-hint' }, touchText),
+        ]
+      : [text]),
+  );
+}
 export function slider(
   id: string,
   label: string,
   value: number,
   min: number,
   max: number,
-  step: number,
+  step: number | 'any',
   onInput: (value: number) => void,
   format = (n: number) => n.toFixed(2),
 ) {
@@ -88,7 +101,7 @@ export function slider(
   const paint = () =>
     input.style.setProperty(
       '--range',
-      `${((Number(input.value) - min) / (max - min)) * 100}%`,
+      `${((Number(input.value) - Number(input.min)) / (Number(input.max) - Number(input.min))) * 100}%`,
     );
   paint();
   input.addEventListener('input', () => {

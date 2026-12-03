@@ -54,14 +54,19 @@ export const ZCAM_VIEWING: ZcamViewing = {
   surround: { F_s: 0.69, F: 1 },
 };
 
+function coneResponses([X, Y, Z]: Vec3): Vec3 {
+  return multiply(XYZ_TO_LMS, [B * X - (B - 1) * Z, G * Y - (G - 1) * X, Z]);
+}
+/** Jzazbz and ZCAM share this pre-PQ cone matrix. At the workbench's D65
+ * reference white, adaptation and positive scaling preserve its signs. */
+export function hasNegativeHdrCone(xyz: Vec3): boolean {
+  return coneResponses(xyz).some((v) => v < -1e-10);
+}
 function izazbz(xyz: Vec3): Vec3 {
-  const [X, Y, Z] = xyz;
-  const lms = multiply(XYZ_TO_LMS, [
-    B * X - (B - 1) * Z,
-    G * Y - (G - 1) * X,
-    Z,
-  ]);
-  const result = multiply(LMS_P_TO_IZAZBZ, lms.map(pqEncode) as Vec3);
+  const result = multiply(
+    LMS_P_TO_IZAZBZ,
+    coneResponses(xyz).map(pqEncode) as Vec3,
+  );
   result[0] -= EPSILON;
   return result;
 }

@@ -177,14 +177,14 @@ test('parameter plots, comparisons and overlays describe the visible geometry', 
 }) => {
   await page.goto('/?fig=hsl-bicone');
   await expect(page.locator('.figure-conditions')).toContainText(
-    '右图六棱锥参数比例',
+    '目标图六棱锥参数比例',
   );
   await page.locator('.conversion-details summary').click();
   await expect(page.locator('#plot-scale-note')).toContainText('C = max − min');
   await openAdvanced(page);
   await page.locator('#target').selectOption('hsv');
   await expect(page.locator('.figure-conditions')).toContainText(
-    '右图圆柱参数比例',
+    '目标图圆柱参数比例',
   );
   await expect(page.locator('#plot-scale-note')).toHaveText(/半径 0–0.5/);
   await page.locator('.figure-link[data-figure="luv-lab"]').click();
@@ -897,7 +897,7 @@ test('Display P3 canvases draw beyond sRGB and say so', async ({ page }) => {
   );
   await expect(canvas).toHaveAttribute('data-painted', /\d+/);
   await expect(page.locator('.figure-provenance')).toContainText(
-    'Display P3 外裁剪',
+    'Display P3 中裁剪负线性通道、将最大通道归一为 1',
   );
   // Read the drawing back in Display P3 and convert it to sRGB here: part of
   // the fill must land well outside sRGB (a negative channel).

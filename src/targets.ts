@@ -1,4 +1,3 @@
-import './color-management';
 import './spaces';
 import Color from 'colorjs.io';
 import { createSamples, type Vec3 } from './model';
@@ -172,7 +171,7 @@ export const colorTargets: ColorTarget[] = [
     'srgb',
     'sRGB',
     'D65',
-    '原始、带传递函数编码的 sRGB 通道值。选择此目标时，两边为相同的 RGB 立方体。',
+    '采用 D65 参考白与 sRGB 分段传递函数的 R、G、B 编码值。',
   ),
   rgb(
     'srgb-linear',
@@ -188,7 +187,7 @@ export const colorTargets: ColorTarget[] = [
   ),
   rgb(
     'rec2020',
-    'Rec.2020',
+    'Rec.2020 · Gamma 2.4',
     'D65',
     '使用 BT.2020 基色与显示端 Gamma 2.4 表示同一批颜色。这里只转换色域坐标，不进行 HDR 显示映射。',
   ),
@@ -269,11 +268,26 @@ const wide = (id: string, name: string, description: string) => ({
   route: '源 → XYZ → 目标基色（线性光）',
   layout: 'R、G、B 为线性光 0–1；不裁剪坐标。',
 });
+const ycbcr709: ColorTarget = {
+  id: 'ycbcr709',
+  name: 'Y′CbCr · BT.709 OETF · 全范围',
+  group: '视频信号',
+  channels: ['Y′', 'Cb', 'Cr'],
+  axes: ['Cb', 'Y′', 'Cr'],
+  white: 'D65',
+  description:
+    '用 BT.709 矩阵把 OETF 编码的 R′G′B′ 分解为亮度信号 Y′ 和色差信号 Cb、Cr。读数采用浮点全范围，色差以零为中心。',
+  route: 'sRGB → 线性 Rec.709 → BT.709 OETF → Y′、Cb、Cr',
+  layout: 'Y′ 为 0–1 竖轴，Cb、Cr 为 ±0.5 水平轴，三轴同单位。',
+  kind: 'ycbcr',
+  highlight:
+    '选择「色度平面」沿 Y′ 轴正投影。Cb 向右，Cr 向上，中性灰阶投影到同一点。旋转后可观察每个样本的亮度信号 Y′。',
+};
 colorTargets.push(
   wide(
     'dwg-linear',
     'DaVinci Wide Gamut',
-    'DaVinci Resolve 的工作色域，基色远超可见光谱轨迹，用于在调色中容纳所有摄影机色域。这里使用线性光坐标。',
+    'DaVinci Resolve 的宽色域工作空间。部分摄影机基色在 DWG 中需要负通道表示。这里使用线性光坐标。',
   ),
   wide(
     'camera-arri4',
@@ -285,20 +299,14 @@ colorTargets.push(
     'S-Gamut3',
     'Sony 摄影机色域（线性），比 Rec.2020 更宽；常与 S-Log3 搭配。',
   ),
+  ycbcr709,
   {
-    id: 'ycbcr709',
-    name: 'Y′CbCr · BT.709',
-    group: '视频信号',
-    channels: ['Y′', 'Cb', 'Cr'],
-    axes: ['Cb', 'Y′', 'Cr'],
-    white: 'D65',
+    ...ycbcr709,
+    id: 'ycbcr-srgb',
+    name: 'Y′CbCr · sRGB 编码 / BT.709 矩阵',
     description:
-      '视频信号把 R′G′B′ 拆成亮度 Y′ 与两个色差 Cb、Cr。这里用 BT.709 系数作用于 sRGB 编码值，全范围。',
-    route: 'sRGB 编码 R′G′B′ → BT.709 线性组合 → Y′、Cb、Cr',
-    layout: 'Y′ 为 0–1 竖轴，Cb、Cr 为 ±0.5 水平轴，三轴同单位。',
-    kind: 'ycbcr',
-    highlight:
-      '从 Y′ 轴正下方看就是矢量示波器（选图例「Y′CbCr：亮度与色度分布」）：六个角依次是 R、Mg、B、Cy、G、Yl。「俯视」从上方看，得到的是左右镜像的版本；点「正视」，竖轴就是波形示波器上的亮度。',
+      '旧版分享使用 sRGB 编码值计算 Y′、Cb、Cr。矩阵系数取自 BT.709，读数为浮点全范围。',
+    route: 'sRGB 编码 R′G′B′ → BT.709 矩阵 → 浮点全范围 Y′、Cb、Cr',
   },
   {
     id: 'hsv-hexcone',
@@ -334,15 +342,15 @@ colorTargets.push(
   },
   {
     id: 'lms-hpe',
-    name: 'LMS 视锥响应',
+    name: 'LMS · HPE 近似视锥响应',
     group: '视觉与 HDR',
     channels: ['L', 'M', 'S'],
     axes: ['L', 'M', 'S'],
     white: 'D65（归一化）',
     description:
-      '长、中、短波视锥的响应。使用 Hunt–Pointer–Estévez 矩阵并归一化到 D65，与 IPT 所用矩阵相同。',
+      '用 Hunt–Pointer–Estévez 矩阵从 XYZ 推得长、中、短波视锥的相对响应，以 D65 归一。IPT 使用同一矩阵。',
     route: 'XYZ D65 → HPE 矩阵 → L、M、S',
-    layout: 'L、M、S 三轴同单位，白点为 (1, 1, 1)。',
+    layout: 'L、M、S 三轴同单位，D65 白点约为 (1, 1, 1)。',
     kind: 'lms',
     highlight:
       'L 与 M 视锥的响应高度重叠，整个体积被压成一条贴着对角线的细长形状。',
@@ -391,12 +399,11 @@ colorTargets.push(
     layout: 'J 为 0–100 竖轴；C 除以 50，水平方向放大为 J 的 2 倍。',
     kind: 'zcam',
     highlight:
-      '色貌模型考虑了观看条件：同一批颜色的色度 C 比 Lab 小得多，体积显得瘦高。',
+      'J 与 C 随所选观看条件而定。比较色度时，应使用同一色貌模型和适应亮度。',
   },
 );
 const highlights: Record<string, string> = {
-  oklab:
-    '立方体被扭成斜置的块：黄色角浮到高处，蓝色角沉到底部。每个色相的最亮点高度都不一样。',
+  oklab: '比较六个 RGB 原色与二次色的明度 L。黄色角处于高位，蓝色角处于低位。',
   oklch: '与 Oklab 同一形状，只是读数换成明度、色度、色相角。',
   lab: '对立色坐标的经典版本。和 Oklab 对比，注意蓝紫一角的伸展方向。',
   'lab-d65': '与 D50 版本形状几乎相同，参考白不同导致整体轻微偏移。',
@@ -406,7 +413,6 @@ const highlights: Record<string, string> = {
   'xyz-d65':
     '线性三刺激值中，RGB 立方体变成一个斜切的平行六面体：每条棱都是一个原色的强度。',
   'xyz-d50': '同一个平行六面体，经 Bradford 适配后整体向 D50 白点偏转。',
-  srgb: '两侧是同一个立方体：恒等映射，用来校准眼睛。',
   'srgb-linear':
     '去掉传递函数后，均匀编码的样本向暗部聚拢——编码把更多码值留给了暗部。',
   p3: 'sRGB 立方体在 P3 坐标里缩进内部：P3 能表示的颜色比 sRGB 多一圈。',
@@ -415,7 +421,7 @@ const highlights: Record<string, string> = {
   prophoto: '基色超出可见光谱，sRGB 只占其中一小块。',
   acescg: 'ACES AP1：比 Rec.2020 略宽，是 ACES 管线中的渲染工作空间。',
   acescc: '对数编码把暗部大幅展开，立方体的底部被拉长。',
-  hsl: '圆柱参数图：纯色停在中间高度，黑白收向两端。另见「HSL 双六棱锥」。',
+  hsl: '圆柱以饱和度为半径。六个 RGB 原色与二次色位于 L = 50%，黑白位于中性轴两端。另见「HSL 双六棱锥」。',
   hsv: '圆柱参数图：色相绕轴，饱和度为半径。另见「HSV 六棱锥」。',
   rec709: 'BT.709 OETF 与 sRGB 曲线略有不同，暗部的点距随之改变。',
   rec1886: 'BT.1886 是显示端曲线；黑位为 0 时与 Gamma 2.4 相同。',
@@ -507,13 +513,19 @@ export function targetPosition(
     case 'oklch':
       return polar(p, q, r, equalAxes ? 1 : 1.5);
     case 'lab':
-      return [q / 200, equalAxes ? (p - 50) / 200 : p / 100 - 0.5, r / 200];
+    case 'luv': {
+      // Lab and Luv share L*. Equal-unit comparisons must also share its on-screen scale.
+      const scale = !equalAxes && target.kind === 'luv' ? 280 : 200;
+      return [q / scale, equalAxes ? (p - 50) / 200 : p / 100 - 0.5, r / scale];
+    }
     case 'lch':
-      return polar(equalAxes ? 0.5 + (p - 50) / 200 : p / 100, q, r, 1 / 200);
-    case 'luv':
-      return [q / 280, equalAxes ? (p - 50) / 280 : p / 100 - 0.5, r / 280];
     case 'lchuv':
-      return polar(equalAxes ? 0.5 + (p - 50) / 280 : p / 100, q, r, 1 / 280);
+      return polar(
+        equalAxes ? 0.5 + (p - 50) / 200 : p / 100,
+        q,
+        r,
+        1 / (!equalAxes && target.kind === 'lchuv' ? 280 : 200),
+      );
     case 'hsl':
     case 'hsv':
       return polar(r / 100, q, p, 1 / 200);

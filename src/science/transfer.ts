@@ -1,14 +1,19 @@
-// HDR and intermediate transfer functions used by the curve figures.
+// SMPTE ST 2084 constants shared by the two directions of the PQ transfer.
+const m1 = 2610 / 16384,
+  m2 = 2523 / 32,
+  c1 = 3424 / 4096,
+  c2 = 2413 / 128,
+  c3 = 2392 / 128;
 
 /** SMPTE ST 2084 inverse EOTF: absolute luminance (cd/m²) → PQ signal. */
 export function pqEncode(nits: number): number {
-  const m1 = 2610 / 16384,
-    m2 = 2523 / 32,
-    c1 = 3424 / 4096,
-    c2 = 2413 / 128,
-    c3 = 2392 / 128;
   const y = Math.max(nits, 0) / 10000;
   return ((c1 + c2 * y ** m1) / (1 + c3 * y ** m1)) ** m2;
+}
+/** SMPTE ST 2084 EOTF: normalized PQ signal in [0, 1] → cd/m². */
+export function pqDecode(signal: number): number {
+  const p = signal ** (1 / m2);
+  return 10000 * (Math.max(p - c1, 0) / (c2 - c3 * p)) ** (1 / m1);
 }
 /** ITU-R BT.2100 HLG OETF: normalized scene light E ∈ [0, 1] → signal. */
 export function hlgEncode(scene: number): number {

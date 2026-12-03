@@ -25,6 +25,19 @@ async function changeRange(page: Page, id: string, value: string) {
   await page.locator(`#${id}`).fill(value);
 }
 
+// Headless WebKit can choose a reload on Back. Exercise the retained-document
+// lifecycle explicitly so the input and animation checks also cover a cache hit.
+async function restoreCachedDocument(page: Page) {
+  await page.evaluate(() => {
+    window.dispatchEvent(
+      new PageTransitionEvent('pagehide', { persisted: true }),
+    );
+    window.dispatchEvent(
+      new PageTransitionEvent('pageshow', { persisted: true }),
+    );
+  });
+}
+
 test('renders just the workbench and all available target models', async ({
   page,
 }) => {
@@ -63,13 +76,26 @@ test('renders just the workbench and all available target models', async ({
   );
   await page.screenshot({ path: 'artifacts/desktop.png', fullPage: true });
 });
-test('right drag follows the pointer and both views stay synchronized', async ({
+test('cached volume panels retain picking and synchronized pointer rotation', async ({
   page,
 }) => {
   await ready(page);
   const canvas = page.locator('canvas').first();
+  await page.getByRole('link', { name: 'CIE 色度图', exact: true }).click();
+  await expect(page.locator('.figure-host canvas')).toHaveAttribute(
+    'data-painted',
+    /\d+/,
+  );
+  await page.goBack();
+  await expect(canvas).toHaveAttribute('data-points', '729');
+  await restoreCachedDocument(page);
+  await canvas.scrollIntoViewIfNeeded();
   const before = (await canvas.getAttribute('data-camera'))!;
   const box = (await canvas.boundingBox())!;
+  const sample = page.locator('#sample-number');
+  const originalSample = await sample.innerText();
+  await canvas.click({ position: { x: box.width / 2, y: box.height / 2 - 4 } });
+  await expect(sample).not.toHaveText(originalSample);
   await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
   await page.mouse.down();
   await page.mouse.move(
@@ -94,6 +120,61 @@ test('right drag follows the pointer and both views stay synchronized', async ({
   await canvas.press('+');
   await expect(page.locator('#zoom')).toHaveValue('1.1');
 });
+
+for (const viewport of [
+  { width: 1496, height: 788 },
+  { width: 390, height: 844 },
+]) {
+  test(`scrubbing AWG4 keeps the source image, slider and readout stationary at ${viewport.width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await page.goto('/?fig=awg4');
+    const target = page.locator('.volume-panel canvas').last();
+    const progress = page.getByRole('slider', { name: '映射进度' });
+    const legend = page.locator('.overlay-legend');
+    await expect(target).toHaveAttribute('aria-description', /a 0\.4/);
+    await progress.scrollIntoViewIfNeeded();
+    await progress.focus();
+    const layout = () =>
+      page
+        .locator(
+          '.volume-panel canvas, #strength, #sample-index, #coordinate-values',
+        )
+        .evaluateAll((nodes) =>
+          nodes.map((node) => {
+            const rect = node.getBoundingClientRect();
+            return [rect.x, rect.y, rect.width, rect.height];
+          }),
+        );
+    const initial = await layout();
+    const sourceImage = await image(page, 0);
+    const targetImage = await image(page, 1);
+    for (const [key, value] of [
+      ['ArrowLeft', '0.99'],
+      ['Home', '0'],
+      ['ArrowRight', '0.01'],
+      ['End', '1'],
+    ]) {
+      await progress.press(key);
+      await expect(progress).toHaveValue(value);
+      await expect(legend).toBeVisible();
+      await expect(legend).toContainText('映射至 100% 时显示');
+      if (value === '1') {
+        await expect(target).toHaveAttribute('aria-description', /a 0\.4/);
+      } else {
+        await expect(target).toHaveAttribute(
+          'aria-description',
+          value === '0' ? /R 1/ : /过渡示意/,
+        );
+        expect((await image(page, 1)) === targetImage).toBe(false);
+      }
+      expect(await layout()).toEqual(initial);
+      expect((await image(page, 0)) === sourceImage).toBe(true);
+    }
+  });
+}
+
 test('sRGB identity matches pixels; Oklab changes geometry and reports exact coordinates', async ({
   page,
 }) => {
@@ -195,6 +276,7 @@ test('preview automatically presents the paired volumes without a device shell',
     '729',
   );
   await expect(page.locator('iframe, button, input, select')).toHaveCount(0);
+  await restoreCachedDocument(page);
   const camera = await page
     .locator('canvas')
     .first()
@@ -302,7 +384,9 @@ test('source selection resamples colors, coordinates, display and URL state', as
   state.target = 'lab';
   await page.goto(stateUrl(state, test.info().project.use.baseURL!));
   await expect(page.getByLabel('源色彩空间')).toHaveValue('rec2020');
-  await expect(page.getByText('源：Rec.2020', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('源：Rec.2020 · Gamma 2.4', { exact: true }),
+  ).toBeVisible();
   await openAdvanced(page);
   await page.getByRole('button', { name: '恢复默认', exact: true }).click();
   await expect(page.getByLabel('源色彩空间')).toHaveValue('srgb');

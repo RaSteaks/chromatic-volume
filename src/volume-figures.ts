@@ -7,10 +7,10 @@ export interface VolumeFigure {
   id: string;
   highlight: string;
   state: Partial<LabState> & { target: string };
-  view?: Pick<LabState, 'yaw' | 'pitch'> & { zoom?: number };
+  view: Pick<LabState, 'yaw' | 'pitch' | 'zoom'>;
 }
 // Seen from below the Y′ axis, Cb points right and Cr points up, as on a vectorscope.
-const VECTORSCOPE = { yaw: 0, pitch: -(Math.PI / 2 - 0.08) };
+export const VECTORSCOPE = { yaw: 0, pitch: -Math.PI / 2 };
 const ISO = { yaw: Math.PI / 4, pitch: 0.57, zoom: 1 };
 const WIDE = { yaw: Math.PI / 4, pitch: 0.57, zoom: 0.72 };
 
@@ -26,8 +26,8 @@ export const volumeFigures: VolumeFigure[] = [
     id: 'ycbcr',
     highlight:
       '从 Y′ 轴看向 Cb–Cr 平面，可理解矢量示波器的色度分布：灰阶居中，饱和色向外展开。旋转后观察编码亮度 Y′ 与色度的关系。这里展示均匀色样，未包含镜头像素的横向位置，因此侧视图不等同于实际画面的波形图。',
-    state: { target: 'ycbcr709' },
-    view: VECTORSCOPE,
+    state: { source: 'rec709', target: 'ycbcr709' },
+    view: { ...VECTORSCOPE, zoom: 1 },
   },
   {
     id: 'hsv-hexcone',
@@ -41,7 +41,7 @@ export const volumeFigures: VolumeFigure[] = [
     highlight:
       '调整局部色相或饱和度时，要分清 HSL 的 L 与画面的感知明度。所有纯色都在 L = 0.5 的腰线上，黄色和蓝色处于同一高度；黑白各占一尖。保持 HSL 的 L 不变，仍可能改变颜色看起来的明暗。',
     state: { target: 'hsl-bicone' },
-    view: { yaw: Math.PI / 4, pitch: 0.25 },
+    view: { ...ISO, pitch: 0.25 },
   },
   {
     id: 'luv-lab',
@@ -60,7 +60,7 @@ export const volumeFigures: VolumeFigure[] = [
   {
     id: 'ipt',
     highlight:
-      '蓝色灯光或服装的色相处理，对所选空间尤其敏感。Oklab 与 IPT 都通过视锥响应、非线性压缩和对立色坐标组织颜色，晶格差异集中在蓝色一角。可用这个对照理解相同数值操作为何可能给出不同色彩路径。',
+      'Oklab 与 IPT 都通过视锥响应、非线性压缩和对立色坐标组织颜色。对照蓝色一角的偏转方向。两图各用本模型的单位与缩放，轮廓长度只在各自的标尺内比较。',
     state: { target: 'ipt', compare: 'oklab' },
     view: ISO,
   },
@@ -69,7 +69,7 @@ export const volumeFigures: VolumeFigure[] = [
     highlight:
       '分析 HDR 高光时，要先确定 RGB 值对应的绝对亮度。本图把 sRGB 白设为 203 cd/m²，对应 Jz ≈ 0.222。竖轴标到 0.25，白点位于这段标尺约 89% 处。',
     state: { target: 'jzazbz' },
-    view: { yaw: Math.PI / 4, pitch: 0.3 },
+    view: { ...ISO, pitch: 0.3 },
   },
   {
     id: 'zcam',
@@ -102,7 +102,8 @@ export const volumeFigures: VolumeFigure[] = [
       pointSize: 0.7,
       density: 9,
     },
-    view: WIDE,
+    // The extended Oklab coordinates of DWG's blue-magenta edge exceed the other cubes.
+    view: { ...WIDE, zoom: 0.42 },
   },
   {
     id: 'awg4',
@@ -133,14 +134,14 @@ export const volumeFigures: VolumeFigure[] = [
   {
     id: 'optimal',
     highlight:
-      '服装、布景的反射色与灯牌、特效光源的发光色，不能共用一个反射色边界。白色线圈固定等能白 E 与完美漫反射体 Y = 1，取 L* 10–90 的最优反射色切片，再经 Bradford 适配到 D65。它只约束这一照明条件下的反射色范围。',
+      '白色线圈用 5 nm 网格上的矩形带通或带阻反射率近似最优反射色边界。在等能光源 E、完美漫反射体 Y = 1 下取 L* 10–90 的九个切片，再经 Bradford 适配到 D65。发光物体有不同的可达范围。',
     state: { target: 'oklab', overlayOptimal: true, pointSize: 0.7 },
     view: ISO,
   },
   {
     id: 'pointer',
     highlight:
-      '观察服装和美术道具的颜色时，可用实测物体色范围作参照。金色线圈来自 Pointer（1980）的 4089 个物体表面样本，在 CIELAB 中按明度分层；青绿区域有部分超出 sRGB。它不是当前镜头的取样，也不是所有材质的边界。',
+      'Pointer（1980）根据 4089 个物体表面样本推得边界。金色线圈使用边界表的 16 层 × 36 个色相，共 576 个表值。L* 15–90 属于 SC 原始参考白，绘图时以 Bradford 适配到 D65。青绿色区域有部分超出 sRGB。',
     state: { target: 'lab-d65', overlayPointer: true, pointSize: 0.7 },
     view: ISO,
   },

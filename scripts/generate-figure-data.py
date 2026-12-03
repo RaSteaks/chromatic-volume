@@ -30,6 +30,7 @@ import warnings
 from pathlib import Path
 
 import numpy as np
+from scipy.spatial import ConvexHull
 
 warnings.filterwarnings("ignore")
 import colour  # noqa: E402
@@ -65,6 +66,7 @@ cmf_values = cmfs.values
 # adjacent 5 nm samples can put monochromatic primaries outside the polygon.
 locus_observer = colour.MSDS_CMFS["CIE 1931 2 Degree Standard Observer"]
 assert locus_observer.shape.interval == 1
+locus_xy = colour.XYZ_to_xy(locus_observer.values)
 cmfs_10 = colour.MSDS_CMFS["CIE 1964 10 Degree Standard Observer"].copy().align(SHAPE)
 wright_guild = colour.MSDS_CMFS["Wright & Guild 1931 2 Degree RGB CMFs"].copy().align(SHAPE)
 d65 = resample(colour.SDS_ILLUMINANTS["D65"])
@@ -149,7 +151,10 @@ write(
         "spectralLocus": {
             "start": int(locus_observer.shape.start),
             "step": 1,
-            "xy": rounded(colour.XYZ_to_xy(locus_observer.values)),
+            "xy": rounded(locus_xy),
+            # Any nonnegative mixture of wavelengths lies in the convex hull,
+            # including the purple boundary and the small concavities of the tabulated locus.
+            "hullEquations": rounded(ConvexHull(locus_xy).equations, 12),
         },
         "pointer": {
             "source": "Pointer (1980), via Colour Science 0.4.4",
@@ -272,8 +277,6 @@ cct_ohno = [
 # Samples of each linear 9³ cube that fall outside the optimal colour solid
 # (illuminant E, adapted from D65 with Bradford). Quoted in the volume figures.
 from itertools import product as _product  # noqa: E402
-
-from scipy.spatial import ConvexHull  # noqa: E402
 
 surface = colour.volume.XYZ_outer_surface(cmfs, illuminant_e)
 # The finite observer grid gives the perfect diffuser a slightly different

@@ -4,6 +4,7 @@ import gamutData from '../data/gamuts.json' with { type: 'json' };
 import { el, toggle } from '../dom';
 import type { Vec3 } from '../model';
 import { xyToXYZ, xyzToXy } from '../science/linear';
+import { XY_BOUNDARY_TOLERANCE } from '../science/chromaticity';
 import {
   blackbodyXy,
   cctDuv,
@@ -60,9 +61,6 @@ function inside(polygon: XY[], [x, y]: XY) {
 }
 
 function classifyChromaticity(polygon: XY[], point: XY) {
-  // Published primaries are often rounded to 0.001 per xy coordinate.
-  // Half a diagonal of that rounding cell is the uncertainty in xy distance.
-  const tolerance = Math.SQRT1_2 * 0.001;
   for (let i = 0; i < polygon.length; i++) {
     const a = polygon[i],
       b = polygon[(i + 1) % polygon.length];
@@ -74,7 +72,7 @@ function classifyChromaticity(polygon: XY[], point: XY) {
     const t = lengthSquared
       ? Math.max(0, Math.min(1, (px * dx + py * dy) / lengthSquared))
       : 0;
-    if ((px - t * dx) ** 2 + (py - t * dy) ** 2 <= tolerance ** 2)
+    if ((px - t * dx) ** 2 + (py - t * dy) ** 2 <= XY_BOUNDARY_TOLERANCE ** 2)
       return 'boundary';
   }
   return inside(polygon, point) ? 'inside' : 'outside';
@@ -159,6 +157,7 @@ function wavelengthTicks(
   ctx.font = '10px ui-monospace, monospace';
   ctx.fillStyle = INK.text;
   ctx.strokeStyle = INK.text;
+  const compact = f.width < 340;
   for (const w of marks) {
     const i =
       (w - gamutData.spectralLocus.start) / gamutData.spectralLocus.step;
@@ -174,9 +173,29 @@ function wavelengthTicks(
     ctx.moveTo(sx, sy);
     ctx.lineTo(sx + nx * 6, sy - ny * 6);
     ctx.stroke();
+    // Every tick remains on the locus. Space out the numbers near the green shoulder.
+    if (compact && (w - 460) % 40 !== 0) continue;
     ctx.textAlign = nx > 0.2 ? 'left' : nx < -0.2 ? 'right' : 'center';
     ctx.textBaseline = ny > 0.2 ? 'bottom' : ny < -0.2 ? 'top' : 'middle';
-    ctx.fillText(String(w), sx + nx * 9, sy - ny * 9);
+    let labelX = sx + nx * 9;
+    if (
+      compact &&
+      ctx.textAlign === 'right' &&
+      labelX - ctx.measureText(String(w)).width < f.left
+    ) {
+      ctx.textAlign = 'left';
+      labelX = sx + 5;
+    }
+    const labelY = sy - ny * 9;
+    if (compact) {
+      // Some labels sit on the bright spectral fill at phone sizes.
+      ctx.save();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = INK.canvas;
+      ctx.strokeText(String(w), labelX, labelY);
+      ctx.restore();
+    }
+    ctx.fillText(String(w), labelX, labelY);
   }
   ctx.restore();
 }
@@ -224,13 +243,15 @@ const fmt = (v: number, digits = 4) => v.toFixed(digits);
 
 function horseshoe({ host, controls, readout }: FigureContext) {
   let gamutIndex = 0;
-  let zoomed = false;
+  let view: 'primaries' | 'full' | 'zoom' = 'primaries';
   let plane: Plane = 'uv';
   let showTen = false;
   let point: XY | null = null;
   const gamutInfo = el('div', { class: 'readout-list' });
   const probeInfo = el('div', { class: 'readout-list' });
   readout.append(probeInfo, gamutInfo);
+  // Below this width the legend needs its own lines beneath the axes.
+  const stackedLegendWidth = 560;
   const frameFor = (width: number, height: number) => {
     const ranges: Record<Plane, [[number, number], [number, number]][]> = {
       xy: [
@@ -254,13 +275,32 @@ function horseshoe({ host, controls, readout }: FigureContext) {
         ],
       ],
     };
-    const [x, y] = ranges[plane][zoomed ? 1 : 0];
-    return frame(width, height, x, y, undefined, true);
+    const [x, y] = ranges[plane][view === 'zoom' ? 1 : 0];
+    if (view === 'primaries') {
+      // Work in the chosen plane: imaginary primaries can have negative y or v′.
+      const vertices = gamutPrimaries[gamutIndex].xy.map(toPlane(plane));
+      for (const [axis, bounds] of [x, y].entries()) {
+        const values = vertices.map((p) => p[axis]);
+        const min = Math.min(...values),
+          max = Math.max(...values);
+        if (min < bounds[0] + 0.01)
+          bounds[0] = Math.floor((min - 0.02) * 10) / 10;
+        if (max > bounds[1] - 0.01)
+          bounds[1] = Math.ceil((max + 0.02) * 10) / 10;
+      }
+    }
+    // Keep the legend out of the narrow plot; probing uses these same margins.
+    const pad =
+      width < stackedLegendWidth
+        ? { left: 52, right: 24, top: 38, bottom: 88 }
+        : undefined;
+    return frame(width, height, x, y, pad, true);
   };
   const plot = createCanvas(
     host,
     (ctx, width, height) => {
       const f = frameFor(width, height);
+      const zoomed = view === 'zoom';
       const P = toPlane(plane);
       const names = plane === 'uv' ? ['u′', 'v′'] : ['x', 'y'];
       const shape = locus.map(P);
@@ -279,7 +319,20 @@ function horseshoe({ host, controls, readout }: FigureContext) {
         const ten = locus10.map(P);
         polyline(ctx, f, [...ten, ten[0]], '#f0b35e', 1.2, [5, 3]);
       }
-      if (!zoomed) wavelengthTicks(ctx, f, shape, P([0.3127, 0.329]) as XY);
+      if (!zoomed) {
+        wavelengthTicks(ctx, f, shape, P([0.3127, 0.329]));
+        const first = shape[0],
+          last = shape[shape.length - 1];
+        label(
+          ctx,
+          '紫线',
+          f.sx((first[0] + last[0]) / 2) + 3,
+          f.sy((first[1] + last[1]) / 2) + 12,
+          INK.text,
+          'left',
+          10,
+        );
+      }
       const planck = planckianLocus().map(P);
       polyline(ctx, f, planck, '#141619', 2.2);
       polyline(ctx, f, planck, '#f6f1e8', 1.2);
@@ -304,30 +357,35 @@ function horseshoe({ host, controls, readout }: FigureContext) {
       const triangle = gamut.xy.map(P);
       polyline(ctx, f, [...triangle, triangle[0]], '#141619', 3.2);
       polyline(ctx, f, [...triangle, triangle[0]], INK.bright, 1.6);
-      label(
-        ctx,
-        gamut.name,
-        f.left + f.width - 10,
-        f.top + 14,
-        INK.bright,
-        'right',
-        13,
-      );
-      label(
-        ctx,
-        `— 普朗克轨迹  ┄ CIE 日光轨迹  | 等色温线 ±0.02 Duv${showTen ? '  ┄ CIE 1964 10° 轨迹' : ''}`,
-        f.left + f.width - 8,
-        f.top + f.height - 12,
-        INK.text,
-        'right',
-        10,
-      );
+      // The data rectangle fits the selected primaries. The legend belongs
+      // to the canvas so it stays put when the coordinate range changes.
+      label(ctx, gamut.name, 20, 12, INK.bright, 'left', 13);
+      const loci = '— 普朗克轨迹  ┄ CIE 日光轨迹';
+      const isotherms = `等色温线 ±0.02 Duv${showTen ? '  ┄ CIE 1964 10° 轨迹' : ''}`;
+      if (width < stackedLegendWidth) {
+        label(ctx, loci, 20, height - 32);
+        label(ctx, isotherms, 20, height - 15);
+      } else {
+        label(
+          ctx,
+          `${loci}  | ${isotherms}`,
+          width - 20,
+          12,
+          INK.text,
+          'right',
+          10,
+        );
+      }
       if (point) {
         const [px, py] = P(point);
         crosshair(ctx, f, f.sx(px), f.sy(py));
       }
       plot.canvas.dataset.gamut = gamut.id;
       plot.canvas.dataset.plane = plane;
+      plot.canvas.setAttribute(
+        'aria-description',
+        `${names[0]} ${f.x.join(' 至 ')}，${names[1]} ${f.y.join(' 至 ')}`,
+      );
     },
     'CIE 色度图：光谱轨迹、普朗克轨迹与色域三角形；指针或方向键读取坐标',
   );
@@ -335,7 +393,7 @@ function horseshoe({ host, controls, readout }: FigureContext) {
     if (!point) {
       probeInfo.replaceChildren(
         el('strong', {}, '读数'),
-        el('span', { class: 'muted' }, '指向图中任意位置'),
+        el('span', { class: 'muted' }, '在图中选取要读取的位置'),
       );
       return;
     }
@@ -387,6 +445,7 @@ function horseshoe({ host, controls, readout }: FigureContext) {
           const uv = xyToUvPrime(p);
           return ['RGB'[i], fmt(p[0]), fmt(p[1]), fmt(uv[0]), fmt(uv[1])];
         }),
+        7,
       ),
       el(
         'span',
@@ -459,12 +518,13 @@ function horseshoe({ host, controls, readout }: FigureContext) {
       segmented(
         '视野',
         [
-          { id: 'full', name: '全图' },
+          { id: 'primaries', name: '包含所选基色' },
+          { id: 'full', name: '可见色度全图' },
           { id: 'zoom', name: '白点附近' },
         ] as const,
-        'full',
+        view,
         (v) => {
-          zoomed = v === 'zoom';
+          view = v;
           plot.redraw();
         },
       ),
@@ -476,7 +536,10 @@ function horseshoe({ host, controls, readout }: FigureContext) {
         plot.redraw();
       }),
     ),
-    step('读数', stepNote('指向画布读取坐标 · 方向键微调')),
+    step(
+      '读数',
+      stepNote('指向画布读取坐标 · 方向键微调', '轻点色度图读取该位置的坐标'),
+    ),
   );
   update();
   return () => {
@@ -689,6 +752,7 @@ function hueLine(space: string, rgb: readonly number[], steps = 40) {
 }
 function hueLines({ host, controls, readout }: FigureContext) {
   let focus = 'blue';
+  const clipping = el('span', { class: 'muted' });
   const lines = primariesRgb.map((p) => ({
     ...p,
     lab: hueLine('lab-d65', p.rgb),
@@ -709,7 +773,7 @@ function hueLines({ host, controls, readout }: FigureContext) {
       drawFill(ctx, f, locus, (p) => p, 'hue', 0.32);
       axes(ctx, f, {
         xTicks: ticks(0.1, 0.72, 0.1),
-        yTicks: ticks(0, 0.66, 0.1),
+        yTicks: ticks(f.y[0], f.y[1], 0.1),
         xLabel: 'x',
         yLabel: 'y',
         xFormat: (v) => v.toFixed(1),
@@ -728,7 +792,7 @@ function hueLines({ host, controls, readout }: FigureContext) {
       }
       label(
         ctx,
-        '┄ CIELAB 等色相线    — Oklab 等色相线（明度固定，色度 0 → 原色）',
+        '┄ CIELAB    — Oklab',
         f.left + 8,
         f.top + 12,
         INK.text,
@@ -738,26 +802,34 @@ function hueLines({ host, controls, readout }: FigureContext) {
       // Ramps: grey → primary at constant hue and lightness.
       const focusLine = lines.find((l) => l.id === focus)!;
       const top = f.top + f.height + 44;
-      (
+      const counts = (
         [
           ['CIELAB', focusLine.lab],
           ['Oklab', focusLine.oklab],
         ] as const
-      ).forEach(([name, ramp], row) => {
+      ).map(([name, ramp], row) => {
         const y = top + row * (strip + 6);
         label(ctx, name, f.left, y + strip / 2, INK.text, 'left', 11);
         const x0 = f.left + 60,
           w = f.width - 60;
+        let count = 0;
         ramp.forEach((xyz, i) => {
-          ctx.fillStyle = css(displayRgb(xyz).rgb);
-          ctx.fillRect(
-            x0 + (i / ramp.length) * w,
-            y,
-            w / ramp.length + 1,
-            strip,
-          );
+          const swatch = displayRgb(xyz);
+          ctx.fillStyle = css(swatch.rgb);
+          const x = x0 + (i / ramp.length) * w;
+          ctx.fillRect(x, y, w / ramp.length + 1, strip);
+          if (swatch.clipped) {
+            count++;
+            // A two-tone edge remains visible on both dark and bright clipped swatches.
+            ctx.fillStyle = '#151515';
+            ctx.fillRect(x, y + strip - 5, w / ramp.length + 1, 5);
+            ctx.fillStyle = '#fff';
+            ctx.fillRect(x, y + strip - 3, w / ramp.length + 1, 2);
+          }
         });
+        return `${name} ${count}/${ramp.length}`;
       });
+      clipping.textContent = `${displayName} 裁剪色块 · ${counts.join('，')}`;
       plot.canvas.dataset.focus = focus;
     },
     'CIELAB 与 Oklab 的等色相线',
@@ -804,6 +876,7 @@ function hueLines({ host, controls, readout }: FigureContext) {
       'div',
       { class: 'readout-list' },
       el('strong', {}, '最大色相漂移（相对端点）'),
+      clipping,
       readoutTable(
         ['', 'Lab 线 → Oklab h', 'Oklab 线 → Lab h'],
         lines.map((line) => [
@@ -827,7 +900,7 @@ const figures: FigureDef[] = [
     id: 'cie1931',
     conditions: 'CIE 1931 2° · u′v′ / xy · 原生白点，无适配',
     reading:
-      '马蹄形边界是光谱轨迹，内部每个位置是一个色度；三角形是所选色域三个基色围成的范围。黑白双线为普朗克轨迹，蓝色虚线为日光轨迹，短横线为等色温线。',
+      '弧边是单色光的光谱轨迹，闭合两端的直边是紫线，表示两端光的混合。三角形连接所选基色。黑白双线为普朗克轨迹，蓝色虚线为日光轨迹，短线为等色温线。',
     grade: 'reference',
     highlight:
       '准备监看或交付时，可在这里对照摄影机、工作与显示色域的色度边界，并放大白点附近观察 CCT 与 Duv。三角形不包含亮度、传递函数或观看条件；其中的 Display P3 也不能直接当作完整的影院放映条件。Duv 始终按 CIE 1960 uv 计算。',
@@ -835,7 +908,7 @@ const figures: FigureDef[] = [
       data: 'CIE 1931 2° 与 CIE 1964 10° 标准观察者（Colour Science 0.4.4）；色域基色取自各空间的 RGB→XYZ 矩阵',
       domain:
         '2° 色度边界取 360–830 nm、1 nm 网格，含紫线。xy 距边界约 0.00071 以内标为近边界，对应基色坐标保留三位小数的舍入量。10° 叠加和 CCT 积分采用 380–780 nm、5 nm 网格，CCT 与 Duv 在 CIE 1960 uv 中计算。',
-      approximation: `底色以 ${displayName} 可显示的最大亮度绘制，${displayName} 外裁剪，仅示意；10° 轨迹只作叠加对照，基色与 CCT 均按 2° 计算`,
+      approximation: `底色在 ${displayName} 中裁剪负线性通道、将最大通道归一为 1，再混入暗底。10° 轨迹供叠加对照，基色与 CCT 使用 2°。`,
       reference: 'CIE 15:2018；Ohno, LEUKOS 10(1), 2014',
     },
     mount: horseshoe,
@@ -844,7 +917,7 @@ const figures: FigureDef[] = [
     id: 'macadam',
     conditions: 'MacAdam 1942 · 观察者 PGN · 25 个椭圆 ×10 · xy ↔ u′v′',
     reading:
-      '每个椭圆围住一个中心色度周围配色结果的离散范围（放大 10 倍），颜色取自中心色度；外圈白线是光谱轨迹。同一批椭圆可画在 xy 或 u′v′ 平面上。',
+      '每个椭圆表示一个中心色度周围配色结果的离散范围（放大 10 倍），颜色取自中心色度。外圈由光谱轨迹与紫线闭合。同一批椭圆可画在 xy 或 u′v′ 平面上。',
     grade: 'reference',
     highlight:
       '监看对色时，色度图上同样长的位移不一定同样明显。切换 xy 与 u′v′，观察椭圆大小和方向的变化；u′v′ 改善了尺度一致性，但并未消除方向差异。这里是特定实验条件下放大 10 倍的椭圆，不能直接作为显示器验收容差。',
@@ -859,14 +932,14 @@ const figures: FigureDef[] = [
   },
   {
     id: 'hue-lines',
-    conditions: 'CIELAB (D65) vs Oklab · 等 L、等 h · C 从 0 到 sRGB 原色',
-    reading:
-      '每条线是保持明度和色相角不变、把色度从 0（灰）增加到 sRGB 原色时经过的 xy 色度；虚线按 CIELAB 计算，实线按 Oklab 计算。下方两条色带是所选色相沿这两条线的实际颜色。',
+    conditions:
+      'CIELAB (D65) 与 Oklab · 等 L、等 h · 端点为 sRGB 三原色和三种二次色',
+    reading: `虚线和实线分别是 CIELAB 与 Oklab 保持明度和色相角、从灰增加到端点色度的 xy 路径。下方色带在 ${displayName} 中预览，黑白底边标记被裁剪的色块。路径和漂移读数使用裁剪前的坐标。`,
     grade: 'reference',
     highlight:
       '降低蓝色灯光或服装的饱和度时，保持模型中的色相角不变，仍可能得到不同的中间色。对照 CIELAB 与 Oklab 的等 L、等 h 路径，蓝区分歧尤其明显。这里量化的是两个空间的分歧，哪条更接近视觉恒定色相仍需实验依据。',
     provenance: {
-      data: 'sRGB 六个原色与二次色',
+      data: 'sRGB 三原色及青、品红、黄三种二次色',
       domain:
         '每条线保持端点的 L 与 h，色度线性增加；CIELAB 与 Oklab 均以 D65 为参考白',
       approximation: '漂移只说明两空间彼此不一致，哪条更接近视觉需对照实验数据',

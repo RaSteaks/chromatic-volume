@@ -1,3 +1,4 @@
+import { bindCanvasPointer } from '../canvas-input';
 import {
   canvasSettings,
   clipToDisplay,
@@ -151,13 +152,21 @@ export function axes(
   ctx.strokeStyle = INK.grid;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
+  let lastLabelRight = -Infinity;
   for (const v of options.xTicks) {
     const x = Math.round(f.sx(v)) + 0.5;
     ctx.beginPath();
     ctx.moveTo(x, f.top);
     ctx.lineTo(x, f.top + f.height);
     ctx.stroke();
-    ctx.fillText((options.xFormat ?? String)(v), x, f.top + f.height + 6);
+    // Fit the measured text to the data rectangle, which can be much narrower
+    // than the canvas for equal-unit axes. Each gridline is still drawn.
+    const text = (options.xFormat ?? String)(v);
+    if (!text) continue;
+    const halfWidth = ctx.measureText(text).width / 2;
+    if (x - halfWidth < lastLabelRight + 4) continue;
+    ctx.fillText(text, x, f.top + f.height + 6);
+    lastLabelRight = x + halfWidth;
   }
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
@@ -216,6 +225,8 @@ export function polyline(
   ctx.stroke();
   ctx.restore();
 }
+export const labelFont = (size: number) =>
+  `${size}px -apple-system, "PingFang SC", sans-serif`;
 export function label(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -226,7 +237,7 @@ export function label(
   size = 11,
 ) {
   ctx.save();
-  ctx.font = `${size}px -apple-system, "PingFang SC", sans-serif`;
+  ctx.font = labelFont(size);
   ctx.fillStyle = color;
   ctx.textAlign = align;
   ctx.textBaseline = 'middle';
@@ -251,10 +262,11 @@ export function probe(
     last = { x: event.clientX - rect.left, y: event.clientY - rect.top };
     onProbe(last);
   };
-  const down = (event: PointerEvent) => {
-    canvas.setPointerCapture(event.pointerId);
-    at(event);
-  };
+  const unbindPointer = bindCanvasPointer(canvas, {
+    tap: at,
+    drag: at,
+    hover: at,
+  });
   const leave = (event: PointerEvent) => {
     if (event.pointerType === 'mouse') onProbe(null);
   };
@@ -276,13 +288,10 @@ export function probe(
     };
     onProbe(last);
   };
-  canvas.addEventListener('pointermove', at);
-  canvas.addEventListener('pointerdown', down);
   canvas.addEventListener('pointerleave', leave);
   canvas.addEventListener('keydown', key);
   return () => {
-    canvas.removeEventListener('pointermove', at);
-    canvas.removeEventListener('pointerdown', down);
+    unbindPointer();
     canvas.removeEventListener('pointerleave', leave);
     canvas.removeEventListener('keydown', key);
   };
@@ -343,13 +352,18 @@ export const rangeLabel = (bits: number, range: CodeRange) => {
   return `${bits}-bit ${range === 'full' ? 'Full' : 'Legal'} ${black}–${white}`;
 };
 
-/** A compact numeric table for the readout panel. */
-export function readoutTable(head: string[], rows: (string | Node)[][]) {
+/** Reserve a formatted number's full width when a slider can change its sign. */
+export function readoutTable(
+  head: string[],
+  rows: (string | Node)[][],
+  numericChars?: number,
+) {
+  const numericColumn = numericChars ? `${numericChars}ch` : 'auto';
   return el(
     'div',
     {
       class: 'readout-grid',
-      style: `grid-template-columns: minmax(0, 1fr) repeat(${head.length - 1}, auto)`,
+      style: `grid-template-columns: minmax(0, 1fr) repeat(${head.length - 1}, ${numericColumn})`,
     },
     ...head.map((h, i) => el('span', { class: i ? 'head' : 'head key' }, h)),
     ...rows.flatMap((row) =>
@@ -396,14 +410,11 @@ export function step(label: string, ...children: (Node | string | null)[]) {
     ...children,
   );
 }
-/** Plain instruction text inside a step (canvas gestures). */
-export const stepNote = (text: string) =>
-  el('span', { class: 'step-note' }, text);
+export { stepNote } from '../dom';
 
 /**
  * A slider with a play button. Playback always starts paused, so a figure
- * opens on a stable, readable state; it loops or bounces and pauses while the
- * page is hidden.
+ * opens on a stable, readable state. Manual scrubbing takes over from the clock.
  */
 export function playback(options: {
   id: string;
@@ -431,6 +442,7 @@ export function playback(options: {
     options.max,
     options.step,
     (v) => {
+      pause();
       value = v;
       options.onChange(v);
     },
@@ -475,9 +487,15 @@ export function playback(options: {
     if (!frame) frame = requestAnimationFrame(tick);
   }
   function pause() {
+    if (!playing) return;
     playing = false;
+    cancelAnimationFrame(frame);
+    frame = 0;
     render();
   }
+  // A held thumb may emit no input until it moves. Stop the clock on contact
+  // as well as on input from a keyboard or assistive technology.
+  control.input.addEventListener('pointerdown', pause);
   render();
   return {
     element: el('div', { class: 'playback' }, toggle, control.element),
@@ -488,6 +506,7 @@ export function playback(options: {
     },
     pause,
     destroy() {
+      control.input.removeEventListener('pointerdown', pause);
       playing = false;
       cancelAnimationFrame(frame);
     },

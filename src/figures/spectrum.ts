@@ -1,7 +1,7 @@
 import { displayName } from '../display';
 import Color from 'colorjs.io';
 import tm30 from '../data/tm30.json' with { type: 'json' };
-import { el, toggle } from '../dom';
+import { el, slider, toggle } from '../dom';
 import type { Vec3 } from '../model';
 import {
   bradford,
@@ -9,6 +9,7 @@ import {
   invert,
   multiply,
   type Mat3,
+  xyToXYZ,
   xyzToXy,
 } from '../science/linear';
 import {
@@ -89,12 +90,13 @@ function dot(
   x: number,
   y: number,
   color: string,
+  radius = 4.5,
 ) {
   ctx.fillStyle = color;
   ctx.strokeStyle = INK.canvas;
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(x, y, 4.5, 0, Math.PI * 2);
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
   ctx.stroke();
   ctx.fill();
 }
@@ -160,7 +162,10 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
           xTicks: ticks(400, 780, 50),
           yTicks: ticks(range[0], range[1], kind === 'xyz' ? 0.5 : 0.1),
           xLabel: '波长 nm',
-          yLabel: kind === 'xyz' ? '三刺激值' : '三刺激值（原色单位）',
+          yLabel:
+            kind === 'xyz'
+              ? '配色函数值（等辐射通量）'
+              : '配色函数值（原色单位）',
           yFormat: (v) => v.toFixed(1),
         });
         spectrumBand(ctx, f);
@@ -229,8 +234,13 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
               ? [c.name, values[i].toFixed(5), tenValues[i].toFixed(5)]
               : [c.name, values[i].toFixed(5)],
           ),
+          kind === 'rgb' ? 8 : undefined,
         ),
-        el('span', {}, `x ${x.toFixed(4)}  y ${y.toFixed(4)}`),
+        el(
+          'span',
+          {},
+          `CIE 1931 XYZ · 2°　x ${x.toFixed(4)}  y ${y.toFixed(4)}`,
+        ),
         el('span', {}, `u′ ${uv[0].toFixed(4)}  v′ ${uv[1].toFixed(4)}`),
         ...(showTen && kind === 'xyz'
           ? [el('span', {}, `10°：x ${x10.toFixed(4)}  y ${y10.toFixed(4)}`)]
@@ -238,7 +248,7 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
         swatch(
           '色样',
           chromaticityColor(xyz),
-          `归一亮度，${displayName} 外已裁剪`,
+          `${displayName} · 负通道裁剪，最大线性通道归一为 1`,
         ),
       );
       plot.redraw();
@@ -257,7 +267,13 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
         update();
       },
     });
-    controls.append(step('', play.element, stepNote('或指向画布选波长')));
+    controls.append(
+      step(
+        '',
+        play.element,
+        stepNote('或指向画布选波长', '轻点或横拖光谱选取波长'),
+      ),
+    );
     if (kind === 'xyz')
       controls.append(
         step(
@@ -358,7 +374,7 @@ function blackbody({ host, controls, readout }: FigureContext) {
       el(
         'span',
         {},
-        `λmax ${peak.toFixed(0)} nm${peak > 780 || peak < 380 ? '（可见范围外）' : ''}`,
+        `λmax ${peak.toFixed(0)} nm${peak > 780 || peak < 380 ? '（超出本图波长范围）' : ''}`,
       ),
       el('span', {}, `x ${x.toFixed(4)}  y ${y.toFixed(4)}`),
       el('span', {}, `u′ ${uv[0].toFixed(4)}  v′ ${uv[1].toFixed(4)}`),
@@ -369,7 +385,11 @@ function blackbody({ host, controls, readout }: FigureContext) {
           ? `CCT 反算 ${Math.round(result.cct)} K  Duv ${result.duv.toFixed(5)}`
           : 'CCT 超出计算范围（1000–100000 K）',
       ),
-      swatch('色度（归一亮度）', chromaticityColor(xyz)),
+      swatch(
+        '色度示意',
+        chromaticityColor(xyz),
+        `${displayName} · 负通道裁剪，最大线性通道归一为 1`,
+      ),
     );
     plot.redraw();
   };
@@ -396,21 +416,142 @@ function blackbody({ host, controls, readout }: FigureContext) {
   };
 }
 
+// ------------------------------------------------------- additive light mixture
+function lightMixture({ host, controls, readout }: FigureContext) {
+  const locus = spectralLocus();
+  const pairs = [
+    {
+      id: 'spectral',
+      name: '460 / 610 nm',
+      lamps: ['460 nm', '610 nm'],
+      xy: [locus[WAVELENGTHS.indexOf(460)], locus[WAVELENGTHS.indexOf(610)]],
+    },
+    {
+      id: 'white',
+      name: 'A / D65',
+      lamps: ['标准光源 A', 'D65 日光'],
+      xy: [xyzToXy(emissionToXYZ(A_SPD)), xyzToXy(emissionToXYZ(D65_SPD))],
+    },
+  ];
+  let pair = pairs[0];
+  let share = 50;
+  const plot = createCanvas(
+    host,
+    (ctx, width, height) => {
+      // Equal endpoint Y makes the slider a share of luminance. xy division comes after addition.
+      const [a, b] = pair.xy.map((xy) => xyToXYZ(xy, 0.2));
+      const mix = (t: number) =>
+        a.map((v, i) => (1 - t) * v + t * b[i]) as Vec3;
+      const stimuli = [a, mix(share / 100), b].map((xyz, i) => ({
+        name: [pair.lamps[0], '混合光', pair.lamps[1]][i],
+        xy: xyzToXy(xyz),
+        Y: xyz[1],
+        ...displayRgb(xyz),
+      }));
+      const f = frame(width, height - 62, [0, 0.8], [0, 0.9], undefined, true);
+      axes(ctx, f, {
+        xTicks: ticks(0, 0.8, 0.2),
+        yTicks: ticks(0, 0.9, 0.2),
+        xFormat: (v) => v.toFixed(1),
+        yFormat: (v) => v.toFixed(1),
+        xLabel: 'x',
+        yLabel: 'y',
+      });
+      polyline(ctx, f, [...locus, locus[0]], INK.text, 1.2);
+      polyline(ctx, f, pair.xy, INK.bright, 1.5);
+      for (let i = 0; i <= 10; i++) {
+        const [x, y] = xyzToXy(mix(i / 10));
+        dot(ctx, f.sx(x), f.sy(y), INK.bright, 2.5);
+      }
+      for (const [i, xy] of pair.xy.entries()) {
+        const right = xy[0] > pair.xy[1 - i][0];
+        label(
+          ctx,
+          pair.lamps[i],
+          f.sx(xy[0]) + (right ? 8 : -8),
+          f.sy(xy[1]) - 12,
+          INK.bright,
+          right ? 'left' : 'right',
+        );
+      }
+      const [x, y] = stimuli[1].xy;
+      ctx.beginPath();
+      ctx.arc(f.sx(x), f.sy(y), 8, 0, Math.PI * 2);
+      ctx.fillStyle = css(stimuli[1].rgb);
+      ctx.fill();
+      ctx.strokeStyle = INK.bright;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      const band = Math.min(width - 44, 540) / 3;
+      stimuli.forEach((sample, i) => {
+        const left = (width - 3 * band) / 2 + i * band;
+        ctx.fillStyle = css(sample.rgb);
+        ctx.fillRect(left + 1, height - 37, band - 2, 24);
+        label(
+          ctx,
+          sample.name,
+          left + band / 2,
+          height - 49,
+          INK.text,
+          'center',
+          12,
+        );
+      });
+      const clipped = stimuli
+        .filter((sample) => sample.clipped)
+        .map((sample) => sample.name);
+      readout.replaceChildren(
+        readoutTable(
+          ['光源', 'x', 'y', '相对 Y'],
+          stimuli.map((sample) => [
+            sample.name,
+            ...sample.xy.map((v) => v.toFixed(4)),
+            sample.Y.toFixed(2),
+          ]),
+        ),
+        el(
+          'p',
+          { class: 'step-note' },
+          clipped.length
+            ? `${clipped.join('、')}超出 ${displayName}，预览色样已裁剪。色度图使用原始坐标。`
+            : `三种色样均在 ${displayName} 显示范围内。`,
+        ),
+      );
+    },
+    'CIE xy 色度图中的双光源混合线及三个预览色样',
+  );
+  const balance = slider(
+    'light-share',
+    '第二光源占总亮度',
+    share,
+    0,
+    100,
+    1,
+    (v) => {
+      share = v;
+      plot.redraw();
+    },
+    (v) => `${v}%`,
+  );
+  controls.append(
+    step(
+      '光源组合',
+      segmented('光源组合', pairs, pair.id, (id) => {
+        pair = pairs.find((item) => item.id === id)!;
+        plot.redraw();
+      }),
+    ),
+    step('', balance.element),
+  );
+  return () => plot.destroy();
+}
+
 // ------------------------------------------------------------ metamerism
 function metamerism({ host, controls, readout }: FigureContext) {
   const { first, second } = metamericPair();
   let illuminant: 'd65' | 'a' = 'd65';
   const spd = () => (illuminant === 'd65' ? D65_SPD : A_SPD);
-  const appearance = (reflectance: number[]) => {
-    const light = spd();
-    const xyz = reflectanceToXYZ(reflectance, light);
-    // Display with the observer adapted to the light source (Bradford).
-    const white = reflectanceToXYZ(
-      WAVELENGTHS.map(() => 1),
-      light,
-    );
-    return bradford(xyz, white, D65);
-  };
   const info = el('div', { class: 'readout-list' });
   readout.append(info);
   const plot = createCanvas(
@@ -441,7 +582,7 @@ function metamerism({ host, controls, readout }: FigureContext) {
       label(ctx, '样本 2', f.left + 70, f.top + 14, SERIES[5], 'left', 12);
       label(
         ctx,
-        `灰色底：${illuminant === 'd65' ? 'D65' : 'A'} 光源光谱`,
+        `灰底 · ${illuminant === 'd65' ? 'D65' : 'A'} 相对光谱（峰值 0.95）`,
         f.left + 130,
         f.top + 14,
         INK.text,
@@ -453,8 +594,19 @@ function metamerism({ host, controls, readout }: FigureContext) {
     '同色异谱样本的反射光谱',
   );
   const update = () => {
-    const [a, b] = [first, second].map(appearance);
+    const light = spd();
+    const white = reflectanceToXYZ(
+      WAVELENGTHS.map(() => 1),
+      light,
+    );
+    const stimuli = [first, second].map((r) => reflectanceToXYZ(r, light));
+    const [a, b] = stimuli.map((xyz) => bradford(xyz, white, D65));
     const delta = new Color('xyz-d65', a).deltaE2000(new Color('xyz-d65', b));
+    const lightName = illuminant === 'd65' ? 'D65' : 'A';
+    const xyText = (xyz: Vec3) =>
+      xyzToXy(xyz)
+        .map((v) => v.toFixed(4))
+        .join(', ');
     info.replaceChildren(
       el(
         'strong',
@@ -463,20 +615,17 @@ function metamerism({ host, controls, readout }: FigureContext) {
       ),
       swatch('样本 1', displayRgb(a).rgb),
       swatch('样本 2', displayRgb(b).rgb),
-      el('span', {}, `ΔE2000 = ${delta.toFixed(delta < 0.01 ? 4 : 2)}`),
       el(
         'span',
         {},
-        `样本 1 xy ${xyzToXy(a)
-          .map((v) => v.toFixed(4))
-          .join(', ')}`,
+        `ΔE2000 = ${delta.toFixed(delta < 0.01 ? 4 : 2)}（适配后，CIELAB D50）`,
       ),
-      el(
-        'span',
-        {},
-        `样本 2 xy ${xyzToXy(b)
-          .map((v) => v.toFixed(4))
-          .join(', ')}`,
+      readoutTable(
+        ['xy 色度', '样本 1', '样本 2'],
+        [
+          [`${lightName} 光源下`, ...stimuli.map(xyText)],
+          ['适配到 D65 后', xyText(a), xyText(b)],
+        ],
       ),
     );
     plot.redraw();
@@ -787,7 +936,7 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
       el(
         'span',
         {},
-        `数据范围 ${camera.start}–${camera.start + (camera.r.length - 1) * 5} nm`,
+        `拟合范围 ${camera.start}–${camera.start + (camera.r.length - 1) * 5} nm。Sigma 取 400–680 nm，其余三台取 380–780 nm。`,
       ),
       readoutTable(
         ['', '相对 RMS 残差'],
@@ -824,14 +973,14 @@ const figures: FigureDef[] = [
     id: 'cmf',
     conditions: 'CIE 1931 2° · 可叠加 CIE 1964 10° · 380–780 nm / 5 nm',
     reading:
-      '三条曲线是标准观察者对各波长单色光的三刺激值 x̄、ȳ、z̄。竖直游标所在波长的数值、色度和色样显示在右侧。',
+      '三条曲线给出等辐射通量单色刺激的配色函数值 x̄、ȳ、z̄。移动竖直游标可查看所选波长的数值、色度和色样。',
     grade: 'reference',
     highlight:
       '理解片场光源的颜色与亮度，需要看光谱如何经标准观察者加权成 XYZ。移动读数可比较不同波长的贡献；2° 的 ȳ 对应光度函数 V(λ)。这些曲线描述人眼配色参照，摄影机感光响应需另看「相机灵敏度与 Luther 条件」。',
     provenance: {
       data: 'CIE 1931 2° 与 CIE 1964 10° 标准观察者（Colour Science 0.4.4）',
       domain: '线性插值读取 5 nm 网格之间的波长',
-      approximation: `单色光都在 ${displayName} 外，色样按最大通道归一后裁剪`,
+      approximation: `色样在 ${displayName} 线性通道中先裁剪负值，再将最大值归一为 1`,
       reference: 'CIE 015:2018',
     },
     mount: cmfFigure('xyz'),
@@ -840,7 +989,7 @@ const figures: FigureDef[] = [
     id: 'rgb-cmf',
     conditions: 'Wright & Guild 1931 · 2° · 原色 700 / 546.1 / 435.8 nm',
     reading:
-      '三条曲线是用 700 / 546.1 / 435.8 nm 三个原色匹配各波长单色光所需的量 r̄、ḡ、b̄；红色区域内数值为负。竖直游标所在波长的数值显示在右侧。',
+      '三条曲线给出用 700 / 546.1 / 435.8 nm 三个原色匹配单色光所需的量 r̄、ḡ、b̄。红色底标出负值区域。所选波长的 xy、u′v′ 和色样由同波长的 CIE 1931 2° XYZ 配色函数求得。',
     grade: 'reference',
     highlight:
       '高饱和灯光在监视器上可能无法原样重现，三原色配色实验能解释这种范围限制。这里部分波长需要负的配色系数，说明给定三个真实原色无法用全正混合匹配全部光谱色。曲线属于 Wright–Guild 实验原色，并非某款监视器或摄影机的 RGB 响应。',
@@ -858,7 +1007,7 @@ const figures: FigureDef[] = [
       '亮色曲线是当前温度下黑体的光谱（560 nm 处归一为 1），淡色曲线是六个参考温度；小图里的点是该温度在 xy 色度图普朗克轨迹上的位置。',
     grade: 'reference',
     highlight:
-      '滑块按开尔文等距取值。观察同样的温差在高色温端如何产生更小的色度位移，右侧同时给出倒色温 mired = 10⁶/T。各温度曲线在 560 nm 归一，可用来比较光谱形状。',
+      '滑块按开尔文等距取值，同样的温差在高色温端产生更小的色度位移。读数同时给出倒色温 mired = 10⁶/T。各温度曲线在 560 nm 归一，可用来比较光谱形状。',
     provenance: {
       data: '普朗克公式直接计算',
       domain:
@@ -868,16 +1017,35 @@ const figures: FigureDef[] = [
     mount: blackbody,
   },
   {
+    id: 'light-mixture',
+    conditions: 'CIE 1931 2° · 380–780 nm / 5 nm · 固定总亮度 Y = 0.20',
+    reading:
+      '直线连接两盏灯的色度，小点按每 10% 的亮度占比取样。圆圈标出当前配比，下方中间色样为混合光，两侧为单灯参照。',
+    grade: 'reference',
+    highlight:
+      '让 460 nm 与 610 nm 两束光各贡献一半亮度，混合色度仍更接近蓝光端。移动滑块可以看出，同样增加一成亮度占比，色度点移动的距离取决于当前配比。',
+    provenance: {
+      data: 'CIE 1931 2° 配色函数及 A、D65 光谱，采用项目内的 Colour Science 数据。',
+      domain:
+        '两端分别归一到相对 Y = 0.20，按亮度占比在线性 XYZ 中加权，再求 xy。',
+      approximation:
+        '两条单色谱线为理想刺激。预览色样按显示色域裁剪，数值使用裁剪前的 XYZ。',
+      reference: 'CIE 015:2018，Colorimetry，第 4 版。',
+    },
+    mount: lightMixture,
+  },
+  {
     id: 'metamerism',
     conditions: 'D65 ↔ A · Bradford 适配到 D65 · ΔE2000',
     reading:
-      '橙、青两条曲线是两个样本的反射率，灰色底是当前光源的光谱。右侧色样是两个样本在该光源下的颜色及其色差。',
+      '橙、青曲线是两个样本的反射率，灰色底是当前光源的相对光谱。读数表列出当前照明下的 xy 和适配到 D65 后的 xy，色样使用适配结果。',
     grade: 'illustrative',
     highlight:
       '换景或换灯后，原本相近的戏服、道具颜色可能难以重新匹配。这里用两条构造反射率演示：它们在 D65 下同色，换成 A 光源后出现差异，即使适配到共同白点也不消失。ΔE00 描述这对样本的差异，不代表实测戏服或具体摄影机。',
     provenance: {
       data: '构造光谱，不是实测材料',
-      domain: 'CIE 1931 2°；A 光源下的颜色经 Bradford 适配到 D65 显示',
+      domain:
+        'CIE 1931 2°。当前光源下的 XYZ 以完美漫反射体 Y = 1 归一。色样经 Bradford 适配至 D65，ΔE₀₀ 由适配结果转入 D50 CIELAB 计算。',
       reference: 'Wyszecki & Stiles, Color Science, 2nd ed.（metameric black）',
     },
     mount: metamerism,
@@ -893,7 +1061,7 @@ const figures: FigureDef[] = [
     provenance: {
       data: '99 条 CES 光谱与各光源 SPD，Colour Science 0.4.4 离线计算',
       domain:
-        'CIE 1964 10° · CAM02-UCS · 参考光源按 CCT 取黑体或 CIE D 系列（4000–5000 K 混合）',
+        'CCT 与 Duv 使用 CIE 1931 2°。显色评价使用 CIE 1964 10° 与 CAM02-UCS，参考光源按 CCT 取黑体或 CIE D 系列（4000–5000 K 混合）。',
       approximation: '扇区底色仅示意',
       reference: 'ANSI/IES TM-30-18',
     },
@@ -903,7 +1071,7 @@ const figures: FigureDef[] = [
     id: 'luther',
     conditions: 'rawtoaces-data 与 NPL 实测灵敏度 · 对 x̄ȳz̄ 的最小二乘 3×3 拟合',
     reading:
-      '上图是相机三个通道的实测光谱灵敏度。下图细实线是 CIE x̄ȳz̄，虚线是用一个 3×3 矩阵从相机灵敏度组合出的最佳近似；两者的差距即右侧的残差。',
+      '上图是相机三个通道的实测光谱灵敏度。下图细实线是 CIE x̄ȳz̄，虚线是用一个 3×3 矩阵从相机灵敏度组合出的最佳近似。残差读数给出两者的差距。',
     grade: 'reference',
     highlight:
       '四台都不满足 Luther–Ives 条件，合计残差相近，误差却落在不同通道：ARRI D21 的 x̄、ȳ 残差在四台中最低，z̄ 最高；Sony α7S III 与 Nikon 5100 的三通道残差几乎一致。两台摄影机各自经 3×3 进入同一 XYZ／ACES 后，剩余误差方向不同，多机匹配不能只靠输入矩阵。',

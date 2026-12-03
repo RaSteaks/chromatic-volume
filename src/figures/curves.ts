@@ -21,6 +21,7 @@ import {
   frame,
   INK,
   label,
+  labelFont,
   playback,
   polyline,
   probe,
@@ -58,7 +59,16 @@ function marker(
   ctx.lineTo(f.sx(x), f.top + f.height);
   ctx.stroke();
   ctx.restore();
-  label(ctx, text, f.sx(x) + 4, f.top + 12, INK.text, 'left', 10);
+  // Put the grey and white labels on opposite sides of their nearby markers.
+  label(
+    ctx,
+    text,
+    f.sx(x) + (x < 0 ? -4 : 4),
+    f.top + 12,
+    INK.text,
+    x < 0 ? 'right' : 'left',
+    10,
+  );
 }
 interface Summary<C extends Curve> {
   title: string;
@@ -82,7 +92,7 @@ function curveFigure<C extends Curve>(options: {
   strips?: boolean;
   initial: number;
   summary: Summary<C>;
-  /** Extra per-curve readout at the cursor, e.g. absolute luminance. */
+  /** Null omits the extra line. An empty string reserves it outside its valid domain. */
   extra?: (curve: C, stops: number, range: CodeRange) => string | null;
 }) {
   return ({ host, controls, readout }: FigureContext) => {
@@ -94,6 +104,22 @@ function curveFigure<C extends Curve>(options: {
     const table = el('div', { class: 'curve-table' });
     const summary = el('div', { class: 'readout-list' });
     readout.append(table, summary);
+    const exposureLabel = el('strong', {});
+    const rangeHeading = el('span', { class: 'curve-head' });
+    const rows = options.curves.map((curve) => {
+      const value = el('code', {});
+      const detail = document.createTextNode('');
+      const extra = el('span', { class: 'curve-extra', hidden: true });
+      const element = el(
+        'span',
+        {},
+        el('i', { style: `background:${curve.color}` }),
+        curve.name,
+        value,
+        el('small', {}, detail, ' ', extra),
+      );
+      return { curve, value, detail, extra, element };
+    });
     const sample = (c: Curve, stops: number) => c.value(options.linear(stops));
     const slope = (c: Curve, stops: number) =>
       slopeAt((x) => sample(c, x), stops);
@@ -118,8 +144,20 @@ function curveFigure<C extends Curve>(options: {
                 0.1,
                 ...shown.flatMap((c) => xs.map((x) => slope(c, x))),
               ) * 1.1;
+        let left = 56;
+        if (options.strips) {
+          ctx.save();
+          ctx.font = labelFont(10);
+          for (const curve of shown) {
+            left = Math.max(
+              left,
+              Math.ceil(ctx.measureText(curve.name).width) + 12,
+            );
+          }
+          ctx.restore();
+        }
         const f = frame(width, height - stripBlock, options.x, [0, top], {
-          left: 56,
+          left,
           right: 20,
           top: 24,
           bottom: 46,
@@ -128,12 +166,17 @@ function curveFigure<C extends Curve>(options: {
         let yStep = top > 0.5 ? 0.1 : 0.05;
         if (view === 'signal' && top > 1.1) yStep = 0.2;
         if (view === 'slope' && top > 2) yStep = Math.ceil(top / 10);
+        // Keep every one-stop gridline even when only alternate labels fit.
+        const compactTicks = f.sx(1) - f.sx(0) < 24;
         axes(ctx, f, {
           xTicks: ticks(options.x[0], options.x[1], 1),
           yTicks: ticks(0, top, yStep),
           xLabel: options.xLabel,
           yLabel: view === 'signal' ? options.yLabel : '斜率（信号 / 档）',
-          xFormat: (v) => (v > 0 ? `+${v}` : String(v)),
+          xFormat: (v) => {
+            if (compactTicks && v % 2 !== 0) return '';
+            return v > 0 ? `+${v}` : String(v);
+          },
           yFormat: (v) => v.toFixed(view === 'signal' ? 1 : 2),
         });
         for (const [x, text] of options.markers) marker(ctx, f, x, text);
@@ -203,44 +246,41 @@ function curveFigure<C extends Curve>(options: {
     const code = (signal: number) => codeValue(signal, BITS, range);
     // Codes, slope peaks and headroom depend on the visible curves and the
     // code range, not on the cursor: recompute them only when those change.
-    const updateSummary = () =>
+    const updateSummary = () => {
+      const shown = rows.filter((row) => visible.has(row.curve.id));
+      rangeHeading.textContent = `码值 ${rangeLabel(BITS, range)}`;
+      table.replaceChildren(
+        exposureLabel,
+        rangeHeading,
+        ...shown.map((row) => row.element),
+      );
       summary.replaceChildren(
         el('strong', {}, options.summary.title),
         readoutTable(
           ['', ...options.summary.head],
-          options.curves
-            .filter((c) => visible.has(c.id))
-            .map((c) => [c.name, ...options.summary.row(c, code)]),
+          shown.map(({ curve }) => [
+            curve.name,
+            ...options.summary.row(curve, code),
+          ]),
         ),
       );
+    };
     const update = () => {
       const span = codeSpan(BITS, range);
-      table.replaceChildren(
-        el(
-          'strong',
-          {},
-          `${exposure >= 0 ? '+' : ''}${exposure.toFixed(2)} 档 · 线性 ${options.linear(exposure).toPrecision(4)}`,
-        ),
-        el('span', { class: 'curve-head' }, `码值 ${rangeLabel(BITS, range)}`),
-        ...options.curves
-          .filter((c) => visible.has(c.id))
-          .map((c) => {
-            const v = sample(c, exposure);
-            const detail =
-              c.extrapolateAfter !== undefined && exposure > c.extrapolateAfter
-                ? `公式外推 · ${slope(c, exposure).toFixed(4)} 信号/档`
-                : `码值 ${code(v)} · ${(slope(c, exposure) * span).toFixed(1)} 码值/档`;
-            const extra = options.extra?.(c, exposure, range);
-            return el(
-              'span',
-              {},
-              el('i', { style: `background:${c.color}` }),
-              c.name,
-              el('code', {}, v.toFixed(4)),
-              el('small', {}, extra ? `${detail} · ${extra}` : detail),
-            );
-          }),
-      );
+      exposureLabel.textContent = `${exposure >= 0 ? '+' : ''}${exposure.toFixed(2)} 档 · 线性 ${options.linear(exposure).toPrecision(4)}`;
+      for (const row of rows) {
+        const c = row.curve;
+        if (!visible.has(c.id)) continue;
+        const v = sample(c, exposure);
+        row.value.textContent = v.toFixed(4);
+        row.detail.data =
+          c.extrapolateAfter !== undefined && exposure > c.extrapolateAfter
+            ? `公式外推 · ${slope(c, exposure).toFixed(4)} 信号/档`
+            : `码值 ${code(v)} · ${(slope(c, exposure) * span).toFixed(1)} 码值/档`;
+        const extra = options.extra?.(c, exposure, range);
+        row.extra.hidden = extra == null;
+        row.extra.textContent = extra ?? '';
+      }
       plot.redraw();
     };
     const play = playback({
@@ -268,7 +308,11 @@ function curveFigure<C extends Curve>(options: {
       play.set(Math.round(stops * 20) / 20);
     });
     controls.append(
-      step('', play.element, stepNote('或指向画布移动游标')),
+      step(
+        '',
+        play.element,
+        stepNote('或指向画布移动游标', '轻点或横拖图表移动游标'),
+      ),
       step(
         '曲线',
         el(
@@ -439,7 +483,7 @@ export const toneCurves: Curve[] = [
   },
   {
     id: 'agx',
-    name: 'AgX',
+    name: 'Minimal AgX',
     color: SERIES[1],
     value: (x) => encode(agx([x, x, x])[0]),
   },
@@ -485,7 +529,7 @@ function hdCurve({ host, controls, readout }: FigureContext) {
         );
       };
       band(-4, toeEnd, '#7ea6e810', '趾部');
-      band(toeEnd, shoulderStart, '#b6a0f410', '直线部');
+      band(toeEnd, shoulderStart, '#b6a0f410', '近直线部');
       band(shoulderStart, 2, '#f0b35e10', '肩部');
       axes(ctx, f, {
         xTicks: ticks(-4, 2, 1),
@@ -569,7 +613,7 @@ function hdCurve({ host, controls, readout }: FigureContext) {
       el(
         'span',
         {},
-        `宽容度约 ${((2 * 1.317) / ((4 * gamma) / (dmax - dmin)) / Math.log10(2)).toFixed(1)} 档（直线部）`,
+        `本示意曲线的近直线段跨度约 ${((2 * 1.317) / ((4 * gamma) / (dmax - dmin)) / Math.log10(2)).toFixed(1)} 档`,
       ),
     );
     plot.redraw();
@@ -591,12 +635,12 @@ const figures: FigureDef[] = [
   {
     id: 'transfer',
     conditions:
-      '横轴 log₂(L / 漫反射白) · PQ 白 = 203 cd/m² · HLG 白 = 75% · Log 以 0.18 为中灰',
+      '横轴按各自参考白计档 · PQ 逆 EOTF 输入显示光（白 203 cd/m²）· HLG OETF 输入场景光（参考白信号 75%）· Log 场景中灰 0.18',
     reading:
       '实线表示标称信号，虚线表示超过 1 后的公式外推。信号图显示 0–2.2，超出画框的值可用游标读取。斜率图按所选曲线的完整范围缩放。Legal 码值将信号重新映射到 64–940，例如 S-Log3 的 18% 中灰由原生 420 映射为 424。',
     grade: 'reference',
     highlight:
-      '在摄影机记录、调色工作编码与 HDR 交付之间切换时，先确认曲线用途和输入标尺。对照 LogC4、S-Log3、DaVinci Intermediate 与 PQ／HLG 的中灰、白和高光码值；斜率显示每档分配的码值数。这里的编码余量不等于摄影机传感器的实测动态范围。',
+      '在摄影机记录、调色工作编码与 HDR 交付之间切换时，先确认曲线用途和输入标尺。对照 LogC4、S-Log3、DaVinci Intermediate 与 PQ／HLG 的中灰、白和高光码值；斜率图给出每档的信号变化，游标另按所选范围换算码值/档。这里的编码余量不等于摄影机传感器的实测动态范围。',
     provenance: {
       data: '各标准公式；LogC4、S-Log3、DaVinci Intermediate 已对照 Colour Science 0.4.4 验证',
       domain:
@@ -609,7 +653,7 @@ const figures: FigureDef[] = [
       curves: transferCurves,
       x: [-10, 10],
       linear: (stops) => 2 ** stops,
-      xLabel: '相对漫反射白的曝光（档，0 = 白 1.0）',
+      xLabel: '相对各自参考白的档数（PQ 显示光，HLG / Log 场景光）',
       yLabel: '编码信号',
       // HLG reaches 2.0063 at +10 stops; leave one 0.2 tick of headroom.
       signalTop: 2.2,
@@ -629,12 +673,10 @@ const figures: FigureDef[] = [
       },
       extra: (c, stops, range) => {
         if (c.id === 'pq') return `${(203 * 2 ** stops).toPrecision(4)} cd/m²`;
-        if (
-          range === 'legal' &&
-          ['slog3', 'logc4'].includes(c.id) &&
-          stops <= c.extrapolateAfter
-        )
-          return `Legal 重映射 · 原生码值 ${codeValue(c.value(2 ** stops), BITS, 'full')}`;
+        if (range === 'legal' && ['slog3', 'logc4'].includes(c.id))
+          return stops <= c.extrapolateAfter
+            ? `Legal 重映射 · 原生码值 ${codeValue(c.value(2 ** stops), BITS, 'full')}`
+            : '';
         return null;
       },
     }),
@@ -642,7 +684,7 @@ const figures: FigureDef[] = [
   {
     id: 'tonemap',
     conditions:
-      '横轴 log₂(L / 0.18) · Reinhard、Hable、ACES 2.0、AgX · 输出 sRGB 编码',
+      '横轴 log₂(L / 0.18) · Reinhard、Hable、ACES 2.0、Minimal AgX · 输出 sRGB 编码',
     reading:
       '每条曲线是一种色调映射：横轴为相对 18% 中灰的场景曝光档数，纵轴为 sRGB 编码的显示值。图下方的灰阶条是各曲线在同一曝光范围内的实际输出。',
     grade: 'approximate',
@@ -684,7 +726,7 @@ const figures: FigureDef[] = [
     id: 'hd',
     conditions: '密度 D 对 log₁₀ H · 逻辑斯谛示意 · 片基灰雾 0.15',
     reading:
-      '曲线是胶片密度随曝光量对数的变化；三段底色标出趾部、直线部和肩部，虚线切线的斜率是 γ，两条水平虚线是片基灰雾和最大密度。',
+      '曲线是胶片密度随曝光量对数的变化；三段底色标出趾部、近直线部和肩部，虚线切线的斜率是 γ，两条水平虚线是片基灰雾和最大密度。',
     grade: 'illustrative',
     highlight:
       '理解电影负片的曝光与反差，可先看曝光量如何变成光学密度：趾部、直线部和肩部承担不同响应。此示意中增大 γ，会让同一密度范围对应的曝光档数减少。纵轴是密度，不是屏幕亮度；它未模拟具体胶片、冲洗或印片 Look。',

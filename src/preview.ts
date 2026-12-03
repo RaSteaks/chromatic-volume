@@ -139,7 +139,8 @@ export function mountPreviewPage(root: HTMLElement) {
   updatePlayback();
   reducedMotion.addEventListener('change', updatePlayback);
   document.addEventListener('visibilitychange', updatePlayback);
-  window.addEventListener('pagehide', () => {
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted) return;
     cancelAnimationFrame(frame);
     observer.disconnect();
     views.forEach((view) => view.destroy());

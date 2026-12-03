@@ -1,4 +1,5 @@
 import Color from 'colorjs.io';
+import './color-management';
 import { RGBColorSpace } from 'colorjs.io/fn';
 import type { Vec3 } from './model';
 import {
@@ -32,30 +33,35 @@ const space = (options: {
     } as never),
   );
 
-// BT.709 luma / colour-difference coefficients on sRGB-encoded R′G′B′
-// (sRGB shares the BT.709 primaries). Full range: Y′ 0–1, Cb/Cr ±0.5.
+// The coefficients are shared. The base determines which R′G′B′ signals
+// enter the matrix and how its inverse is decoded back to light.
 const KR = 0.2126,
   KB = 0.0722,
   KG = 1 - KR - KB;
-space({
-  id: 'ycbcr709',
-  name: 'Y′CbCr · BT.709',
-  base: 'srgb',
-  coords: {
-    y: { range: [0, 1] },
-    cb: { range: [-0.5, 0.5] },
-    cr: { range: [-0.5, 0.5] },
-  },
-  fromBase: ([r, g, b]) => {
-    const y = KR * r + KG * g + KB * b;
-    return [y, (b - y) / (2 * (1 - KB)), (r - y) / (2 * (1 - KR))];
-  },
-  toBase: ([y, cb, cr]) => {
-    const r = y + 2 * (1 - KR) * cr;
-    const b = y + 2 * (1 - KB) * cb;
-    return [r, (y - KR * r - KB * b) / KG, b];
-  },
-});
+for (const [id, name, base] of [
+  ['ycbcr709', 'Y′CbCr · BT.709 OETF', 'rec709'],
+  ['ycbcr-srgb', 'Y′CbCr · sRGB 编码 / BT.709 矩阵', 'srgb'],
+]) {
+  space({
+    id,
+    name,
+    base,
+    coords: {
+      y: { range: [0, 1] },
+      cb: { range: [-0.5, 0.5] },
+      cr: { range: [-0.5, 0.5] },
+    },
+    fromBase: ([r, g, b]) => {
+      const y = KR * r + KG * g + KB * b;
+      return [y, (b - y) / (2 * (1 - KB)), (r - y) / (2 * (1 - KR))];
+    },
+    toBase: ([y, cb, cr]) => {
+      const r = y + 2 * (1 - KR) * cr;
+      const b = y + 2 * (1 - KB) * cb;
+      return [r, (y - KR * r - KB * b) / KG, b];
+    },
+  });
+}
 
 // Hexagonal projections of HSV / HSL (Smith 1978; Joblove & Greenberg 1978):
 // coordinates are hue, chroma = max − min and value / lightness.

@@ -6,6 +6,7 @@ import tm30 from '../src/data/tm30.json' with { type: 'json' };
 import { tm30Vectors } from '../src/figures/spectrum';
 import type { Vec3 } from '../src/model';
 import { simulateBayer } from '../src/science/bayer';
+import { outsideVisibleStimulus } from '../src/science/chromaticity';
 import { gamutCompress, RGC } from '../src/science/gamut-compress';
 import { D65, xyzToXy } from '../src/science/linear';
 import { codeValue } from '../src/figures/plot';
@@ -33,6 +34,7 @@ import {
   davinciEncode,
   hlgEncode,
   HLG_REFERENCE_WHITE,
+  pqDecode,
   pqEncode,
 } from '../src/science/transfer';
 import { xyzToZcam, zcamToXyz } from '../src/science/zcam';
@@ -46,6 +48,17 @@ function close(actual: number, expected: number, tolerance: number) {
 }
 
 describe('ZCAM against Colour Science 0.4.4', () => {
+  it('distinguishes unphysical chromaticities from black and bright spectral mixtures', () => {
+    expect(outsideVisibleStimulus([0, 0, 0])).toBe(false);
+    expect(outsideVisibleStimulus([0.4, 0.01, 0.59])).toBe(true);
+    expect(outsideVisibleStimulus([0.1, -0.01, 1])).toBe(true);
+    // Equal chromaticity weights of the rounded BT.2020 red and blue primaries.
+    for (const scale of [0.001, 1, 100]) {
+      expect(
+        outsideVisibleStimulus([0.4195 * scale, 0.169 * scale, 0.4115 * scale]),
+      ).toBe(false);
+    }
+  });
   it('matches J, C and h for 33 sRGB colours at a 203 cd/m² white', () => {
     xyz.forEach((value, i) => {
       const [J, C, h] = xyzToZcam(value);
@@ -111,6 +124,23 @@ describe('perceptual and cone spaces', () => {
         );
     });
   });
+  it('BT.709 Y′ uses the OETF code domain in both directions', () => {
+    const gray = new Color('rec709', [0.5, 0.5, 0.5]);
+    expect(gray.to('ycbcr709').coords).toEqual([0.5, 0, 0]);
+    expect(new Color('ycbcr709', [0.5, 0, 0]).to('rec709').coords).toEqual([
+      0.5, 0.5, 0.5,
+    ]);
+    close(
+      new Color('rec709', [0.5, 0.25, 0.75]).to('ycbcr709').coords[0]!,
+      0.33925,
+      1e-12,
+    );
+    close(
+      new Color('srgb', [0.5, 0.5, 0.5]).to('ycbcr709').coords[0]!,
+      0.4501885294,
+      1e-10,
+    );
+  });
   it('Y′CbCr, hexcone and bicone round-trip and place primaries on vertices', () => {
     for (const id of ['ycbcr709', 'hsv-hexcone', 'hsl-bicone']) {
       for (const rgb of reference.srgb as Vec3[]) {
@@ -144,9 +174,12 @@ describe('gamuts and transfer functions', () => {
     );
   });
   it('PQ, HLG, LogC4 and S-Log3', () => {
-    reference.pq.nits.forEach((v, i) =>
-      close(pqEncode(v), reference.pq.signal[i], 1e-12),
-    );
+    reference.pq.nits.forEach((v, i) => {
+      close(pqEncode(v), reference.pq.signal[i], 1e-12);
+      close(pqDecode(reference.pq.signal[i]), v, 1e-8);
+    });
+    expect(pqDecode(0)).toBe(0);
+    expect(pqDecode(1)).toBe(10000);
     reference.hlg.linear.forEach((v, i) =>
       close(hlgEncode(v), reference.hlg.signal[i], 1e-12),
     );

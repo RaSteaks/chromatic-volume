@@ -31,10 +31,14 @@ const browser = typeof document !== 'undefined';
 const p3Available = browser && canvasSupportsP3();
 /** The screen reports a gamut of at least P3. */
 const p3Screen = browser && matchMedia('(color-gamut: p3)').matches;
-// `?display=srgb|p3` overrides the stored choice for one page load (cover generation, tests).
-const choice = browser
-  ? (new URLSearchParams(location.search).get('display') ?? stored())
+// An explicit output request follows the export recovery link. Automatic and
+// local preferences are resolved again on the receiving device.
+const requested = browser
+  ? new URLSearchParams(location.search).get('display')
   : null;
+export const displayOverride =
+  requested === 'srgb' || requested === 'p3' ? requested : undefined;
+const choice = displayOverride ?? (browser ? stored() : null);
 /** Follows the screen; fixed for the lifetime of the page. */
 export const displayGamut: DisplayGamut =
   p3Available && (choice === 'p3' || (choice !== 'srgb' && p3Screen))

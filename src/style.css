@@ -138,10 +138,12 @@ code,
 canvas {
   display: block;
   width: 100%;
-  cursor: grab;
-  touch-action: none;
 }
-canvas:active {
+canvas[tabindex] {
+  cursor: grab;
+  touch-action: pan-y pinch-zoom;
+}
+canvas[tabindex]:active {
   cursor: grabbing;
 }
 canvas:focus-visible {
@@ -253,7 +255,7 @@ select:disabled {
   color: var(--accent);
   font-size: 12px;
 }
-/* A 20px-tall slider with a 4px painted track: the visible line stays thin, the target does not. */
+/* The 4px painted track stays thin even when the touch target grows. */
 input[type='range'] {
   display: block;
   appearance: none;
@@ -485,8 +487,17 @@ main {
 .figure-link:focus-visible {
   outline-offset: -2px;
 }
-.figure-mobile {
+.figure-picker,
+.touch-hint {
   display: none;
+}
+@media (pointer: coarse) {
+  .pointer-hint {
+    display: none;
+  }
+  .touch-hint {
+    display: inline;
+  }
 }
 
 /* ----------------------------------------------------------------- stage */
@@ -600,6 +611,26 @@ main {
   line-height: 1.6;
   color: var(--muted);
 }
+.figure-step:has(.fixation-feedback) {
+  flex-basis: 100%;
+}
+.fixation-point {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+.figure-step:has(.fixation-feedback) .button {
+  min-width: 8.25em;
+}
+.fixation-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
 .playback {
   display: flex;
   align-items: center;
@@ -705,6 +736,17 @@ main {
   line-height: 1.7;
   color: var(--accent);
 }
+.lattice-status {
+  display: grid;
+  font-variant-numeric: tabular-nums;
+}
+.lattice-status > span {
+  grid-area: 1 / 1;
+}
+.lattice-status > [data-caption]::before {
+  content: attr(data-caption);
+  visibility: hidden;
+}
 .readout-grid {
   display: grid;
   gap: 4px 12px;
@@ -784,7 +826,7 @@ main {
   font-weight: 500;
   margin-bottom: 4px;
 }
-.curve-table span {
+.curve-table > span {
   display: grid;
   grid-template-columns: 12px 1fr auto;
   align-items: center;
@@ -795,6 +837,13 @@ main {
   font: 11px var(--font-mono);
   font-variant-numeric: tabular-nums;
   color: var(--muted);
+}
+/* PQ luminance and native Log codes have their own line. Crossing the nominal
+   peak can then clear a code without shifting the following curves. */
+.curve-extra {
+  display: block;
+  line-height: 1.5;
+  min-height: 1lh;
 }
 .curve-table .curve-head {
   display: block;
@@ -1238,6 +1287,11 @@ main {
   height: 14px;
   accent-color: var(--accent);
 }
+.stage-enable {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
 .order-controls {
   display: flex;
   align-items: center;
@@ -1501,10 +1555,75 @@ main {
     border-top: 0;
   }
 }
-/* Phone: one column, the list becomes a select, the page scrolls. */
-@media (max-width: 640px) {
+/* Touch controls share their target size across phone orientations and tablets. */
+@media (max-width: 960px), (pointer: coarse) {
+  :root {
+    --touch-size: 44px;
+  }
+  .button,
+  .icon-button,
+  .figure-link,
+  .segment,
+  .swatch-pick,
+  .toggle,
+  .compact-stage,
+  select,
+  .advanced > summary,
+  .source-details > summary,
+  .sample-selector input {
+    min-height: var(--touch-size);
+    font-size: 0.875rem;
+  }
+  .figure-link {
+    align-content: center;
+  }
+  select,
+  .sample-selector input {
+    font-size: 1rem;
+  }
+  .icon-button,
+  .segment,
+  .stage-enable {
+    min-width: var(--touch-size);
+  }
+  .stage-enable,
+  .file-label input::file-selector-button {
+    min-height: var(--touch-size);
+  }
+  .toggle-track {
+    flex-shrink: 0;
+    width: 30px;
+    height: 16px;
+  }
+  .toggle-track::after {
+    width: 10px;
+    height: 10px;
+  }
+  .toggle input:checked + .toggle-track::after {
+    transform: translateX(14px);
+  }
+  input[type='range'] {
+    height: var(--touch-size);
+  }
+  input[type='range']::-webkit-slider-thumb {
+    width: 20px;
+    height: 20px;
+  }
+  input[type='range']::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+  }
+}
+/* A short landscape phone also needs the full width for the drawing. */
+@media (max-width: 640px), (max-width: 960px) and (max-height: 520px) {
+  :root {
+    --gutter: clamp(16px, 4.5vw, 24px);
+    scrollbar-gutter: auto;
+    scroll-padding-top: calc(56px + env(safe-area-inset-top));
+  }
   .workbench-page {
-    padding: 0;
+    padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
   }
   .lab {
     min-height: 100dvh;
@@ -1512,7 +1631,59 @@ main {
     border-radius: 0;
   }
   .stage-nav {
-    padding: 0 6px;
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    gap: 0;
+    padding: env(safe-area-inset-top) var(--gutter) 0;
+  }
+  .stage-tab {
+    flex: 1;
+    justify-content: center;
+    min-height: 52px;
+    padding: 0 4px;
+    font-size: 15px;
+  }
+  .stage-tab[aria-current='page']::after {
+    width: 2em;
+    margin: auto;
+    inset-inline: 0;
+  }
+  .figure-picker {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: var(--touch-size);
+    margin-left: 12px;
+    padding: 0 4px 0 16px;
+    font-size: 14px;
+    color: var(--accent);
+  }
+  .figure-picker::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    height: 16px;
+    border-left: 1px solid var(--border);
+  }
+  .figure-picker svg {
+    width: 14px;
+    height: 14px;
+  }
+  .figure-picker:has(:focus-visible) {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    border-radius: 5px;
+  }
+  .figure-mobile {
+    /* The system picker handles long names and optgroups. The bar shows one short label. */
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
   }
   .figure-workspace {
     grid-template-columns: minmax(0, 1fr);
@@ -1520,37 +1691,117 @@ main {
   .target-sidebar {
     display: none;
   }
-  .figure-mobile {
-    display: block;
-    width: 100%;
-    min-height: 38px;
-    margin-bottom: 8px;
-    font-size: 13px;
-  }
   .figure-heading {
-    padding: 14px 16px 10px;
+    gap: 7px;
+    padding: 18px var(--gutter) 10px;
   }
   .figure-heading h1 {
-    font-size: 17px;
+    font-size: clamp(1.375rem, 5.8vw, 1.625rem);
+    font-weight: 600;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+  .figure-title-row {
+    flex-wrap: nowrap;
+    gap: 4px 10px;
+  }
+  .figure-conditions {
+    font-size: 0.78rem;
+    overflow-wrap: anywhere;
+  }
+  .figure-reading,
+  .figure-highlight {
+    font-size: 0.96rem;
+    line-height: 1.7;
+  }
+  .figure-reading {
+    margin-top: 2px;
+  }
+  .figure-grade {
+    font-size: 0.75rem;
+    vertical-align: 0.1em;
+  }
+  .figure-host {
+    flex: none;
+    min-height: clamp(300px, 85vw, 440px);
+  }
+  .figure-host[data-figure='cie1931'] {
+    min-height: clamp(356px, 100vw, 440px);
   }
   .figure-controls,
   .advanced-body {
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-inline: var(--gutter);
   }
-  .advanced > summary {
-    padding: 0 16px;
+  .figure-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
   }
-  .figure-host {
-    min-height: 340px;
+  .figure-step {
+    gap: 6px 10px;
+  }
+  .fixation-feedback {
+    flex-basis: 100%;
+  }
+  .step-label:empty {
+    display: none;
+  }
+  .figure-step > .segmented {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .segment {
+    flex: 1 1 auto;
+    padding-inline: 8px;
+  }
+  .figure-step:has(.curve-toggles),
+  .figure-step:has(.swatch-table) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .curve-toggles,
+  .display-controls,
+  .overlay-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px 12px;
+  }
+  .swatch-table {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .swatch-pick {
+    justify-content: center;
+  }
+  .step-label,
+  .step-note,
+  .field-label,
+  .figure-select,
+  .value {
+    font-size: 0.8125rem;
   }
   .playback {
-    flex-basis: 100%;
+    flex: 1 1 100%;
     min-width: 0;
     max-width: none;
   }
   .figure-controls .field {
     min-width: 0;
+    max-width: none;
+  }
+  .field-label {
+    margin-bottom: 0;
+    white-space: normal;
+  }
+  .value {
+    white-space: nowrap;
+  }
+  .button.play-button[aria-pressed='false'] {
+    background: var(--raised);
+    border-color: var(--border);
+    color: var(--text);
   }
   .volume-pair {
     grid-template-columns: minmax(0, 1fr);
@@ -1559,21 +1810,98 @@ main {
     box-shadow: inset 0 1px var(--border);
   }
   .volume-panel canvas {
-    height: 300px;
+    --volume-height-scale: 0.53;
+    height: clamp(190px, min(62vw, 30svh), 300px);
+  }
+  .volume-heading,
+  .canvas-caption {
+    padding-inline: var(--gutter);
+  }
+  .volume-heading strong {
+    font-size: 0.875rem;
+  }
+  .volume-caption,
+  .canvas-caption {
+    font-size: 0.75rem;
+  }
+  .volume-controls {
+    display: flex;
+    gap: 6px 10px;
+  }
+  .volume-controls > .field,
+  .volume-controls .step-note {
+    flex-basis: 100%;
+  }
+  .volume-controls > .segmented {
+    flex-grow: 1;
   }
   .volume-controls .step-note {
     margin-left: 0;
   }
-  .advanced-row > .figure-select {
-    flex: 1 1 100%;
-    justify-content: space-between;
+  .advanced > summary {
+    padding-inline: var(--gutter);
   }
-  .advanced-row > .figure-select select {
-    flex: 1;
-    max-width: 70%;
+  .advanced-row {
+    width: 100%;
+  }
+  .advanced-row > .figure-select,
+  .advanced-actions > .figure-select {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    width: 100%;
+    gap: 12px;
+  }
+  .advanced-row > .figure-select {
+    grid-template-columns: 3em minmax(0, 1fr);
+  }
+  .advanced-row > .field,
+  .overlay-controls {
+    flex: 1 1 100%;
+  }
+  .point-size,
+  .overlay-title {
+    width: 100%;
+    grid-column: 1 / -1;
   }
   .inspector-content {
-    padding: 20px 16px 28px;
+    padding: 20px var(--gutter) 24px;
+  }
+  .readout-grid {
+    min-width: 0;
+    gap: 6px 8px;
+    overflow-x: auto;
+  }
+  .readout-grid,
+  .readout-list span,
+  .curve-table code,
+  .coordinate-inspector > code {
+    font-size: 0.75rem;
+    line-height: 1.55;
+  }
+  .figure-provenance,
+  .inspector-hint,
+  .readout-list strong {
+    font-size: 0.8125rem;
+  }
+  .source-details > summary {
+    padding-block: 12px;
+  }
+  .toast {
+    bottom: calc(16px + env(safe-area-inset-bottom));
+  }
+}
+@media (min-width: 540px) and (max-width: 960px) and (max-height: 520px) and (orientation: landscape) {
+  .volume-pair {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .volume-panel + .volume-panel {
+    box-shadow: inset 1px 0 var(--border);
+  }
+  .volume-panel canvas {
+    height: clamp(180px, 55svh, 260px);
+  }
+  .figure-host {
+    min-height: clamp(280px, 75svh, 380px);
   }
 }
 

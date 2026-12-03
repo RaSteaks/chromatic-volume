@@ -1,3 +1,4 @@
+import { bindCanvasPointer } from './canvas-input';
 import {
   canvasSettings,
   channelsCss,
@@ -5,7 +6,7 @@ import {
   displayChannels,
   displayGamut,
 } from './display';
-import { clamp, type LabState, type Vec3 } from './model';
+import { clamp, MAX_ZOOM, MIN_ZOOM, type LabState, type Vec3 } from './model';
 
 export interface VolumeData {
   guides?: {
@@ -16,7 +17,8 @@ export interface VolumeData {
   };
   positions: Vec3[];
   colors: Vec3[];
-  axes: [string, string, string];
+  /** Omit axes for a geometric transition between coordinate systems. */
+  axes?: [string, string, string];
   cube: boolean;
   origins?: Vec3[];
   /** Polylines drawn over the points (overlays, lattices, paths). */
@@ -45,23 +47,39 @@ interface Projected {
   z: number;
   index: number;
 }
+const cubeCorners: Vec3[] = [
+  [-0.5, -0.5, -0.5],
+  [0.5, -0.5, -0.5],
+  [-0.5, 0.5, -0.5],
+  [-0.5, -0.5, 0.5],
+  [0.5, 0.5, -0.5],
+  [0.5, -0.5, 0.5],
+  [-0.5, 0.5, 0.5],
+  [0.5, 0.5, 0.5],
+];
+export type VolumeViewChange = 'resize' | 'rotate' | 'zoom';
+
 export class VolumeView {
   private context: CanvasRenderingContext2D;
   private width = 0;
   private height = 0;
+  private heightScale = 0.64;
   private points: Projected[] = [];
   /** Dot radius of the last frame in CSS px, for hit testing. */
   private radius = 0;
-  private pointer: { id: number; x: number; y: number; moved: boolean } | null =
-    null;
-  private observer: ResizeObserver;
+  private unbindPointer?: () => void;
+  private observer?: ResizeObserver;
   private sprites = new Map<string, HTMLCanvasElement>();
 
   constructor(
     public canvas: HTMLCanvasElement,
     private state: LabState,
-    onViewChange: () => void,
-    onPick: (index: number) => void,
+    ...interaction:
+      | []
+      | [
+          onViewChange: (change: VolumeViewChange) => void,
+          onPick: (index: number) => void,
+        ]
   ) {
     const context = canvas.getContext('2d', canvasSettings);
     canvas.dataset.display = displayGamut;
@@ -70,38 +88,36 @@ export class VolumeView {
         '浏览器无法创建 Canvas 2D 画布，请使用支持 Canvas 的浏览器。',
       );
     this.context = context;
+    if (!interaction.length) {
+      // A detached export canvas has bitmap dimensions but no CSS layout or input events.
+      this.width = canvas.width;
+      this.height = canvas.height;
+      return;
+    }
+    const [onViewChange, onPick] = interaction;
     this.observer = new ResizeObserver(() => {
       this.width = canvas.clientWidth;
       this.height = canvas.clientHeight;
-      onViewChange();
+      // Short mobile panels reserve space above and below the rotated RGB cube.
+      this.heightScale =
+        parseFloat(
+          getComputedStyle(canvas).getPropertyValue('--volume-height-scale'),
+        ) || 0.64;
+      onViewChange('resize');
     });
     this.observer.observe(canvas);
-    canvas.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0) return;
-      canvas.focus({ preventScroll: true });
-      canvas.setPointerCapture(event.pointerId);
-      this.pointer = {
-        id: event.pointerId,
-        x: event.clientX,
-        y: event.clientY,
-        moved: false,
-      };
-    });
-    canvas.addEventListener('pointermove', (event) => {
-      if (!this.pointer || this.pointer.id !== event.pointerId) return;
-      const dx = event.clientX - this.pointer.x;
-      const dy = event.clientY - this.pointer.y;
-      if (Math.abs(dx) + Math.abs(dy) > 2) this.pointer.moved = true;
-      // Rotate the object toward the pointer; camera-orbit signs invert direct manipulation.
-      this.state.yaw = (this.state.yaw - dx * 0.008) % (2 * Math.PI);
-      this.state.pitch = clamp(this.state.pitch + dy * 0.008, -1.5, 1.5);
-      this.pointer.x = event.clientX;
-      this.pointer.y = event.clientY;
-      onViewChange();
-    });
-    canvas.addEventListener('pointerup', (event) => {
-      if (!this.pointer || this.pointer.id !== event.pointerId) return;
-      if (!this.pointer.moved) {
+    this.unbindPointer = bindCanvasPointer(canvas, {
+      drag: (_event, dx, dy) => {
+        // Rotate the object toward the pointer; camera-orbit signs invert direct manipulation.
+        this.state.yaw = (this.state.yaw - dx * 0.008) % (2 * Math.PI);
+        this.state.pitch = clamp(
+          this.state.pitch + dy * 0.008,
+          -Math.PI / 2,
+          Math.PI / 2,
+        );
+        onViewChange('rotate');
+      },
+      tap: (event) => {
         const rect = canvas.getBoundingClientRect();
         const x = event.clientX - rect.left,
           y = event.clientY - rect.top;
@@ -123,14 +139,7 @@ export class VolumeView {
           }
         }
         if (point) onPick(point.index);
-      }
-      this.pointer = null;
-    });
-    canvas.addEventListener('lostpointercapture', () => {
-      this.pointer = null;
-    });
-    canvas.addEventListener('pointercancel', () => {
-      this.pointer = null;
+      },
     });
     // Require focus before consuming wheel events so the page remains scrollable on entry.
     canvas.addEventListener(
@@ -140,10 +149,10 @@ export class VolumeView {
         event.preventDefault();
         this.state.zoom = clamp(
           this.state.zoom - event.deltaY * 0.001,
-          0.55,
-          1.65,
+          Math.min(MIN_ZOOM, this.state.zoom),
+          MAX_ZOOM,
         );
-        onViewChange();
+        onViewChange('zoom');
       },
       { passive: false },
     );
@@ -165,37 +174,82 @@ export class VolumeView {
       if (event.key === 'ArrowLeft') this.state.yaw += 0.12;
       if (event.key === 'ArrowRight') this.state.yaw -= 0.12;
       if (event.key === 'ArrowUp')
-        this.state.pitch = clamp(this.state.pitch - 0.12, -1.5, 1.5);
+        this.state.pitch = clamp(
+          this.state.pitch - 0.12,
+          -Math.PI / 2,
+          Math.PI / 2,
+        );
       if (event.key === 'ArrowDown')
-        this.state.pitch = clamp(this.state.pitch + 0.12, -1.5, 1.5);
+        this.state.pitch = clamp(
+          this.state.pitch + 0.12,
+          -Math.PI / 2,
+          Math.PI / 2,
+        );
       if (event.key === '+' || event.key === '=')
-        this.state.zoom = clamp(this.state.zoom + 0.1, 0.55, 1.65);
+        this.state.zoom = clamp(this.state.zoom + 0.1, MIN_ZOOM, MAX_ZOOM);
       if (event.key === '-')
-        this.state.zoom = clamp(this.state.zoom - 0.1, 0.55, 1.65);
+        this.state.zoom = clamp(
+          this.state.zoom - 0.1,
+          Math.min(MIN_ZOOM, this.state.zoom),
+          MAX_ZOOM,
+        );
       if (event.key === 'Home') {
         this.state.yaw = Math.PI / 4;
         this.state.pitch = 0.57;
         this.state.zoom = 1;
       }
       this.state.yaw %= 2 * Math.PI;
-      onViewChange();
+      onViewChange(event.key.startsWith('Arrow') ? 'rotate' : 'zoom');
     });
   }
-  private project([x, y, z]: Vec3): Projected {
+  private get projectionScale() {
+    return Math.min(this.width * 0.58, this.height * this.heightScale);
+  }
+  private project([x, y, z]: Vec3, zoom = this.state.zoom): Projected {
     const cy = Math.cos(this.state.yaw),
       sy = Math.sin(this.state.yaw);
     const cp = Math.cos(this.state.pitch),
       sp = Math.sin(this.state.pitch);
     const horizontal = x * cy - z * sy;
     const depth = x * sy + z * cy;
-    const scale =
-      Math.min(this.width * 0.58, this.height * 0.64) * this.state.zoom;
+    const scale = this.projectionScale * zoom;
     return {
       x: this.width / 2 + horizontal * scale,
       y: this.height / 2 - (y * cp - depth * sp) * scale - 4,
       z: y * sp + depth * cp,
       index: 0,
     };
+  }
+  private get unitRadius() {
+    return (
+      Math.max(2.2, (this.projectionScale / (this.state.density - 1)) * 0.19) *
+      this.state.pointSize
+    );
+  }
+  /** Zoom bound for this camera orientation. A paired view takes the smaller bound once for both panels. */
+  fitZoom(data: VolumeData) {
+    if (!this.width || !this.height) return MAX_ZOOM;
+    let maxX = 0,
+      maxY = 0;
+    const include = (point: Vec3) => {
+      const p = this.project(point, 1);
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
+      maxX = Math.max(maxX, Math.abs(p.x - this.width / 2));
+      maxY = Math.max(maxY, Math.abs(p.y - (this.height / 2 - 4)));
+    };
+    data.positions.forEach(include);
+    data.lines?.forEach((line) => line.points.forEach(include));
+    if (this.state.vectors) data.origins?.forEach(include);
+    if (this.state.axes && data.cube) cubeCorners.forEach(include);
+    if (this.state.axes && data.guides) {
+      include(data.guides.origin);
+      data.guides.ends.forEach(include);
+    }
+    const pad = 8 + (data.radius ?? 0);
+    return Math.min(
+      (this.width / 2 - pad) / (maxX + this.unitRadius),
+      (this.height / 2 - 4 - pad) / (maxY + this.unitRadius),
+    );
   }
   private line(start: Vec3, end: Vec3, color: string) {
     const p = this.project(start),
@@ -208,17 +262,19 @@ export class VolumeView {
   }
   draw(data: VolumeData, selected: number | null) {
     if (!this.width || !this.height) return;
-    if (data.guides) {
-      const description = this.state.axes
-        ? `坐标参考：原点 ${data.guides.originLabel}；${data.guides.labels.join('；')}`
-        : '坐标参考已隐藏';
+    if (data.guides || !data.axes) {
+      let description = '坐标过渡示意，当前没有数值轴';
+      if (data.guides)
+        description = this.state.axes
+          ? `坐标参考：原点 ${data.guides.originLabel}；${data.guides.labels.join('；')}`
+          : '坐标参考已隐藏';
       if (this.canvas.getAttribute('aria-description') !== description)
         this.canvas.setAttribute('aria-description', description);
     }
     const ctx = this.context;
     // Resize and repaint atomically: changing the bitmap size clears it immediately.
     // Doing this in ResizeObserver would expose an empty frame before the next RAF.
-    const ratio = Math.min(window.devicePixelRatio || 1, 2);
+    const ratio = this.observer ? Math.min(window.devicePixelRatio || 1, 2) : 1;
     const width = Math.round(this.width * ratio),
       height = Math.round(this.height * ratio);
     if (this.canvas.width !== width || this.canvas.height !== height) {
@@ -231,31 +287,24 @@ export class VolumeView {
     ctx.fillRect(0, 0, this.width, this.height);
     ctx.lineWidth = 1;
     // Both views share camera and plot units; model-specific axis scaling is explicit in the inspector.
-    for (let n = 0; n <= 8; n++) {
-      this.line(
-        [n / 8 - 0.5, -0.62, -0.5],
-        [n / 8 - 0.5, -0.62, 0.5],
-        '#ffffff07',
-      );
-      this.line(
-        [-0.5, -0.62, n / 8 - 0.5],
-        [0.5, -0.62, n / 8 - 0.5],
-        '#ffffff07',
-      );
+    if (data.axes) {
+      for (let n = 0; n <= 8; n++) {
+        this.line(
+          [n / 8 - 0.5, -0.62, -0.5],
+          [n / 8 - 0.5, -0.62, 0.5],
+          '#ffffff07',
+        );
+        this.line(
+          [-0.5, -0.62, n / 8 - 0.5],
+          [0.5, -0.62, n / 8 - 0.5],
+          '#ffffff07',
+        );
+      }
     }
     const axisLabels: { point: Vec3; text: string; color: string }[] = [];
-    if (this.state.axes) {
+    const axes = data.axes;
+    if (this.state.axes && axes) {
       if (data.cube) {
-        const corners: Vec3[] = [
-          [-0.5, -0.5, -0.5],
-          [0.5, -0.5, -0.5],
-          [-0.5, 0.5, -0.5],
-          [-0.5, -0.5, 0.5],
-          [0.5, 0.5, -0.5],
-          [0.5, -0.5, 0.5],
-          [-0.5, 0.5, 0.5],
-          [0.5, 0.5, 0.5],
-        ];
         const edges = [
           [0, 1],
           [0, 2],
@@ -272,7 +321,7 @@ export class VolumeView {
         ];
         ctx.setLineDash([3, 5]);
         edges.forEach(([a, b]) =>
-          this.line(corners[a], corners[b], '#ffffff18'),
+          this.line(cubeCorners[a], cubeCorners[b], '#ffffff18'),
         );
         ctx.setLineDash([]);
       }
@@ -295,7 +344,7 @@ export class VolumeView {
         this.line(origin, end, ['#c96e6c80', '#7fb59080', '#7b94d080'][i]);
         axisLabels.push({
           point: end,
-          text: data.guides?.labels[i] ?? data.axes[i],
+          text: data.guides?.labels[i] ?? axes[i],
           color: ['#d99191', '#9bc7a7', '#99ade1'][i],
         });
       });
@@ -319,15 +368,7 @@ export class VolumeView {
       .map((point, index) => ({ ...this.project(point), index }))
       .sort((a, b) => a.z - b.z);
     const radius =
-      data.radius ??
-      Math.max(
-        2.2,
-        (Math.min(this.width * 0.58, this.height * 0.64) /
-          (this.state.density - 1)) *
-          0.19,
-      ) *
-        this.state.pointSize *
-        this.state.zoom;
+      data.radius ?? Math.max(1, this.unitRadius * this.state.zoom);
     this.radius = radius;
     // Cache shaded sprites. The cache is bounded across parameter drags and needs no GPU.
     if (this.sprites.size > 6000) this.sprites.clear();
@@ -395,16 +436,27 @@ export class VolumeView {
     ctx.font = '10px ui-monospace, monospace';
     for (const label of axisLabels) {
       const point = this.project(label.point);
+      if (
+        point.x < 0 ||
+        point.x > this.width ||
+        point.y < 0 ||
+        point.y > this.height
+      )
+        continue;
       // Snap annotation backing to device pixels; keep the plotted data unrounded.
-      const x = Math.round((point.x + 6) * ratio) / ratio;
-      const y = Math.round((point.y - 6) * ratio) / ratio;
-      ctx.fillStyle = '#141619';
-      ctx.fillRect(
-        x - 2,
-        y - 11,
-        Math.ceil(ctx.measureText(label.text).width) + 4,
-        14,
+      const textWidth = Math.ceil(ctx.measureText(label.text).width);
+      const x = clamp(
+        Math.round((point.x + 6) * ratio) / ratio,
+        2,
+        this.width - textWidth - 2,
       );
+      const y = clamp(
+        Math.round((point.y - 6) * ratio) / ratio,
+        12,
+        this.height - 3,
+      );
+      ctx.fillStyle = '#141619';
+      ctx.fillRect(x - 2, y - 11, textWidth + 4, 14);
       ctx.fillStyle = label.color;
       ctx.fillText(label.text, x, y);
     }
@@ -451,6 +503,7 @@ export class VolumeView {
     }
   }
   destroy() {
-    this.observer.disconnect();
+    this.observer?.disconnect();
+    this.unbindPointer?.();
   }
 }

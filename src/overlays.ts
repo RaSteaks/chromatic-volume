@@ -7,8 +7,6 @@ import { optimalColourRings } from './science/spectral';
 
 export interface Overlay {
   name: string;
-  /** Gamut shells are hidden on RGB-coordinate panels, where they only add clutter. */
-  shell?: boolean;
   /** Each line is a list of D65 XYZ points. */
   lines: Vec3[][];
   closed: boolean;
@@ -21,8 +19,7 @@ export interface Overlay {
 let optimal: Overlay | null = null;
 export function optimalOverlay(): Overlay {
   optimal ??= {
-    name: '最优色边界',
-    shell: true,
+    name: '最优色边界 · 等能光源 E，白 Y = 1 · 矩形反射率近似 · L* 10–90 · Bradford 到 D65',
     lines: optimalColourRings(),
     closed: true,
     color: '#f2f3f8',
@@ -40,8 +37,7 @@ export function pointerOverlay(): Overlay {
   for (let level = 0; level < 16; level++)
     rings.push(points.slice(level * 36, level * 36 + 36));
   pointer = {
-    name: 'Pointer 色域',
-    shell: true,
+    name: 'Pointer 色域 · SC 下 L* 15–90 · 576 个边界表值 · Bradford 到 D65',
     lines: rings,
     closed: true,
     color: '#f2c46d',

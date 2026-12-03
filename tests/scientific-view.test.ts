@@ -18,7 +18,61 @@ import {
   targetPosition,
 } from '../src/targets';
 import { applyLut, parseCube } from '../src/lut';
-import { decodeState, encodeState } from '../src/state';
+import { decodeState, encodeState, stateUrl } from '../src/state';
+
+test('v1 Y′CbCr links retain the original signal convention on both sides and when reshared', () => {
+  const old: Record<string, unknown> = {
+    ...defaultState(),
+    v: 1,
+    target: 'ycbcr709',
+    compare: 'ycbcr709',
+  };
+  delete old.selectedStage;
+  delete old.exportSamples;
+  const replay = decodeState(JSON.stringify(old))!;
+  expect(replay).toMatchObject({
+    target: 'ycbcr-srgb',
+    compare: 'ycbcr-srgb',
+    selectedStage: 'saturation',
+  });
+  const gray: Vec3 = [0.5, 0.5, 0.5];
+  expect(convertColor(gray, getTarget(replay.target)!)).toEqual([0.5, 0, 0]);
+  expect(convertColor([0.5, 0, 0], getTarget('srgb')!, replay.target)).toEqual(
+    gray,
+  );
+  expect(encodeState(replay)).toContain('"v":2');
+  expect(decodeState(encodeState(replay))).toEqual(replay);
+  const current = decodeState(JSON.stringify({ ...old, v: 2 }))!;
+  expect(current).toMatchObject({ target: 'ycbcr709', compare: 'ycbcr709' });
+  expect(convertColor(gray, getTarget(current.target)!)[0]).toBeCloseTo(
+    0.4501885294,
+    10,
+  );
+});
+
+test('sharing retains the selected Look stage, export sample set and only an explicit display request', () => {
+  const state = defaultState();
+  state.target = 'stages';
+  state.plot = 'oklab';
+  state.selectedStage = 'crosstalk';
+  state.exportSamples = 'all';
+  const explicit = new URL(stateUrl(state, 'https://example.test', 37, 'p3'));
+  expect(explicit.searchParams.get('display')).toBe('p3');
+  expect(explicit.searchParams.get('sample')).toBe('37');
+  expect(decodeState(explicit.searchParams.get('state')!)).toEqual(state);
+  expect(
+    new URL(stateUrl(state, explicit.origin)).searchParams.has('display'),
+  ).toBe(false);
+  for (const invalid of [
+    { selectedStage: 'absent' },
+    { exportSamples: 'absent' },
+    { v: 3 },
+  ]) {
+    expect(
+      decodeState(JSON.stringify({ ...state, v: 2, ...invalid })),
+    ).toBeNull();
+  }
+});
 
 test('native curves retain their dark segment, exponent and limits', () => {
   expect(decodeTransfer(0.02, 'prophoto')).toBe(0.00125);
@@ -94,7 +148,7 @@ test.each([true, false])(
     for (const [cartesian, polar, scale, chroma] of [
       ['oklab', 'oklch', 1, 0.4],
       ['lab', 'lch', 200, 100],
-      ['luv', 'lchuv', 280, 140],
+      ['luv', 'lchuv', 200, 140],
     ] as const) {
       const guides = plotGuides(getTarget(cartesian)!, equalAxes);
       const lightness = cartesian === 'oklab' ? 1 : 100;
