@@ -155,13 +155,14 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
             f.sy(0) + 12,
             '#e0797a',
             'left',
-            10,
+            11,
           );
         }
         axes(ctx, f, {
           xTicks: ticks(400, 780, 50),
           yTicks: ticks(range[0], range[1], kind === 'xyz' ? 0.5 : 0.1),
           xLabel: '波长 nm',
+          xLabelOffset: 48,
           yLabel:
             kind === 'xyz'
               ? '配色函数值（等辐射通量）'
@@ -208,7 +209,7 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
             f.top + 14,
             INK.text,
             'left',
-            10,
+            11,
           );
         plot.canvas.dataset.lambda = lambda.toFixed(0);
       },
@@ -322,6 +323,7 @@ function blackbody({ host, controls, readout }: FigureContext) {
         yTicks: ticks(0, 8, 1),
         yFormat: (v) => v.toFixed(1),
         xLabel: '波长 nm',
+        xLabelOffset: 48,
         yLabel: '相对辐射（560 nm = 1）',
       });
       spectrumBand(ctx, f);
@@ -351,7 +353,7 @@ function blackbody({ host, controls, readout }: FigureContext) {
       );
       ctx.save();
       ctx.translate(f.left + 16, f.top + 34);
-      ctx.fillStyle = '#141619e0';
+      ctx.fillStyle = '#161616e0';
       ctx.fillRect(-6, -6, size + 12, size + 12);
       polyline(ctx, g, [...locus, locus[0]], '#ffffff70', 1);
       polyline(ctx, g, planck, '#ffffffa0', 1.2);
@@ -572,6 +574,7 @@ function metamerism({ host, controls, readout }: FigureContext) {
         xTicks: ticks(400, 780, 50),
         yTicks: ticks(0, 1, 0.2),
         xLabel: '波长 nm',
+        xLabelOffset: 48,
         yLabel: '反射率',
         yFormat: (v) => v.toFixed(1),
       });
@@ -587,7 +590,7 @@ function metamerism({ host, controls, readout }: FigureContext) {
         f.top + 14,
         INK.text,
         'left',
-        10,
+        11,
       );
       plot.canvas.dataset.illuminant = illuminant;
     },
@@ -739,7 +742,7 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
         f.top + 10,
         INK.text,
         'left',
-        10,
+        11,
       );
       plot.canvas.dataset.source = source.id;
     },
@@ -897,6 +900,7 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         xTicks: ticks(400, 780, 50),
         yTicks: ticks(0, bottom.y[1], 0.5),
         xLabel: '波长 nm',
+        xLabelOffset: 48,
         yLabel: '配色函数',
         yFormat: (v) => v.toFixed(1),
       });
@@ -921,7 +925,7 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         bottom.top + 14,
         INK.text,
         'left',
-        10,
+        11,
       );
       ctx.restore();
       plot.canvas.dataset.camera = name;

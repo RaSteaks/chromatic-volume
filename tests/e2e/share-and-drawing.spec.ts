@@ -153,9 +153,9 @@ test('HDR exports frame physical samples together and retain full extrapolations
         ctx.font = '13px sans-serif';
         const width = Math.floor(ctx.measureText(prefix).width);
         const actual = ctx.getImageData(40, 873, width, 20).data;
-        ctx.fillStyle = '#141619';
+        ctx.fillStyle = '#161616';
         ctx.fillRect(40, 873, width + 2, 20);
-        ctx.fillStyle = '#a0a3ae';
+        ctx.fillStyle = '#a3a3a3';
         ctx.fillText(prefix, 40, 887);
         const ref = ctx.getImageData(40, 873, width, 20).data;
         return { spans, label: actual.every((v, i) => v === ref[i]) };

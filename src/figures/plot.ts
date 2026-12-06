@@ -13,11 +13,11 @@ import { button, el, icon, slider } from '../dom';
 import type { Vec3 } from '../model';
 
 export const INK = {
-  canvas: '#141619',
+  canvas: '#161616',
   grid: '#ffffff0d',
   axis: '#ffffff2a',
-  text: '#a0a3ae',
-  bright: '#eeeff4',
+  text: '#a3a3a3',
+  bright: '#efefef',
   accent: '#b6a0f4',
 };
 export const SERIES = [
@@ -143,11 +143,14 @@ export function axes(
     yLabel?: string;
     xFormat?: (v: number) => string;
     yFormat?: (v: number) => string;
+    /** Baseline of the x-axis title below the plot; spectral plots move it
+     *  under their wavelength band. */
+    xLabelOffset?: number;
   },
 ) {
   ctx.save();
   ctx.lineWidth = 1;
-  ctx.font = '10px ui-monospace, SFMono-Regular, monospace';
+  ctx.font = '11px ui-monospace, SFMono-Regular, monospace';
   ctx.fillStyle = INK.text;
   ctx.strokeStyle = INK.grid;
   ctx.textAlign = 'center';
@@ -180,14 +183,18 @@ export function axes(
   }
   ctx.strokeStyle = INK.axis;
   ctx.strokeRect(f.left + 0.5, f.top + 0.5, f.width, f.height);
-  ctx.font = '11px -apple-system, "PingFang SC", sans-serif';
+  ctx.font = '12px -apple-system, "PingFang SC", sans-serif';
   if (options.xLabel) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
-    ctx.fillText(options.xLabel, f.left + f.width / 2, f.top + f.height + 38);
+    ctx.fillText(
+      options.xLabel,
+      f.left + f.width / 2,
+      f.top + f.height + (options.xLabelOffset ?? 38),
+    );
   }
   if (options.yLabel) {
-    ctx.translate(14, f.top + f.height / 2);
+    ctx.translate(12, f.top + f.height / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -210,6 +217,8 @@ export function polyline(
   ctx.strokeStyle = color;
   ctx.lineWidth = width;
   ctx.lineJoin = 'round';
+  // Round caps would eat into the gaps of a dashed line.
+  ctx.lineCap = dash.length ? 'butt' : 'round';
   ctx.setLineDash(dash);
   ctx.beginPath();
   let pen = false;

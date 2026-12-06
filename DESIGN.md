@@ -3,28 +3,40 @@ version: alpha
 name: Chromatic Volume
 description: A focused, neutral-dark instrument for colour science in film production, ordered 拍摄 → 调色 → 交付.
 colors:
-  background: '#17191c'
-  surface: '#202226'
-  canvas: '#141619'
-  raised: '#2a2c32'
-  text: '#eeeff4'
-  muted: '#a0a3ae'
+  background: '#191919'
+  surface: '#222222'
+  canvas: '#161616'
+  raised: '#2c2c2c'
+  text: '#efefef'
+  muted: '#a3a3a3'
   accent: '#b6a0f4'
   accent-ink: '#211833'
-  border: '#35373e'
+  border: '#373737'
   success: '#9ac9b0'
 typography:
   display:
-    fontFamily: 'Avenir Next, Trebuchet MS, PingFang SC, sans-serif'
+    fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif'
+    fontSize: '24px'
+    fontWeight: 600
+  lead:
+    fontSize: '15px'
   body:
     fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, PingFang SC, Microsoft YaHei, sans-serif'
+    fontSize: '14px'
+  small:
+    fontSize: '13px'
+  ui:
+    fontSize: '12px'
+  label:
+    fontSize: '11px'
   mono:
     fontFamily: 'SFMono-Regular, Consolas, Liberation Mono, monospace'
 rounded:
-  DEFAULT: '10px'
+  DEFAULT: '6px'
   control: '5px'
 spacing:
-  page: '16px'
+  page: '0'
+  gutter: '22px'
 components:
   button: {}
   slider: {}
@@ -42,17 +54,17 @@ The signature remains the synchronized pair of colour-point volumes; volume figu
 
 ## Colors
 
-The canonical runtime tokens live in `src/style.css` at `:root`; the frontmatter mirrors them. Each `colors` key maps directly to the CSS variable with the same name, e.g. `accent` → `--accent`. Shared buttons, slider tracks, controls, and text consume these variables. Canvas colors are intentionally fixed to match `--canvas`; sample colors come from the actual input or output coordinates, shown in the active display space (sRGB or Display P3).
+The canonical runtime tokens live in `src/style.css` at `:root`; the frontmatter mirrors them. Each `colors` key maps directly to the CSS variable with the same name, e.g. `accent` → `--accent`. Shared buttons, slider tracks, controls, and text consume these variables. Every grey is achromatic (OKLCH C = 0): the drawing's surround is neutral, as in a grading suite, so the interface never tints the colours being judged. Canvas colors are intentionally fixed to match `--canvas`; sample colors come from the actual input or output coordinates, shown in the active display space (sRGB or Display P3).
 
 Purple identifies a selected target or an editable value. Color itself never carries the only indication of a selection: labels, borders and `aria-pressed` accompany it.
 
 ## Typography
 
-Use system fonts, with Chinese fallbacks, so the application runs without font-network dependencies. Body uses `--font-body`; display uses `--font-display`; numeric values and coordinates use `--font-mono` and tabular digits. Use Chinese labels alongside conventional model names. The smallest text size is 11 px; dense utility labels may be smaller than body text but not below that floor; parameter explanations remain legible with generous line height.
+Use system fonts, with Chinese fallbacks, so the application runs without font-network dependencies. Body uses `--font-body`; `--font-display` is the same system stack (SF and PingFang are drawn to pair; Avenir beside PingFang was not); numeric values and coordinates use `--font-mono` and tabular digits. Use Chinese labels alongside conventional model names. Sizes come from one scale in `:root`: `--text-title` 24 px (figure title, weight 600), `--text-lead` 15 px (the 看点), `--text-body` 14 px (读图 line, stage bar), `--text-small` 13 px (figure list, small headings), `--text-ui` 12 px (controls, readout) and `--text-label` 11 px (labels, captions, the mono conditions line). The hierarchy is carried by the top three steps; do not add sizes between them. The smallest text size is 11 px, on the page and in canvas drawings alike (tick labels, wavelength marks, annotations); canvas axis titles are 12 px. Parameter explanations remain legible with generous line height.
 
 ## Layout
 
-A 48 px stage bar (`.stage-nav`, a `nav`, never a `header`) sits at the top of the framed workbench: three links with a muted arrow between them; each opens the stage's first figure. Below it every page uses the same grid, `.figure-workspace`: figure list / stage (heading, drawing, controls) / 看点 panel, 220 / fluid / 300 px (240 / 320 above 1600 px). On desktop the frame fills the viewport and each column scrolls on its own. The volume stage holds the paired canvases (identical drawing dimensions), one control row (映射进度 slider, 等轴 / 正视 / 俯视, 自动旋转, a gesture note) and a closed 高级 drawer that holds every other workbench setting: 源, 目标 (all models, LUT import, teaching stages), 对照 comparison, 绘图 space, 采样 density, display switches, overlays, zoom, 导出对比图 and 恢复默认. At 1200 px the 看点 panel moves below the figure, with the 看点 on the left and readout plus sources on the right. At 640 px and below, or in a viewport up to 960 px wide and 520 px high, the stage bar stays visible while the page scrolls. Its 图例 control opens the native grouped select. Selecting a figure reveals its heading. The two volume canvases share the same drawing dimensions and stack in portrait. Landscape phones at least 540 px wide show them side by side. Readings refer to the source, comparison and target by role so they work in either arrangement.
+A 48 px stage bar (`.stage-nav`, a `nav`, never a `header`) sits at the top of the workbench: three links with a muted arrow between them; each opens the stage's first figure. Below it every page uses the same grid, `.figure-workspace`: figure list / stage (heading, drawing, controls) / 看点 panel, 220 / fluid / 300 px (240 / 320 above 1600 px). The workbench fills the viewport at every size, with no page margin, outer border or radius; on desktop each column scrolls on its own. The volume stage holds the paired canvases (identical drawing dimensions), one control row (映射进度 slider, 等轴 / 正视 / 俯视, 自动旋转, a gesture note) and a closed 高级 drawer that holds every other workbench setting: 源, 目标 (all models, LUT import, teaching stages), 对照 comparison, 绘图 space, 采样 density, display switches, overlays, zoom, 导出对比图 and 恢复默认. At 1200 px the 看点 panel moves below the figure, with the 看点 on the left and readout plus sources on the right. At 640 px and below, or in a viewport up to 960 px wide and 520 px high, the stage bar stays visible while the page scrolls. Its 图例 control opens the native grouped select. Selecting a figure reveals its heading. The two volume canvases share the same drawing dimensions and stack in portrait. Landscape phones at least 540 px wide show them side by side. Readings refer to the source, comparison and target by role so they work in either arrangement.
 
 For coordinate mappings, the reading describes the path and the 看点 and sample coordinates describe the endpoint. The target canvas caption identifies the current frame. An enabled boundary keeps its legend throughout the mapping. When only the target endpoint can show its rings, the legend says 映射至 100% 时显示. The PNG legend identifies the rings actually drawn in the exported frame.
 
@@ -60,11 +72,11 @@ Touching or editing a playback slider pauses playback at the chosen value. The C
 
 ## Elevation & Depth
 
-Tonal differences and borders establish hierarchy. New sessions use flat unlit color dots; simulated spherical shading is an explicit optional view. Independent sample swatches always stay flat. No decorative glass or page shadows. Feedback floats in a fixed status region without moving controls.
+Two tones establish hierarchy: the drawing on `--canvas`, the stage bar, figure list and 看点 panel on `--surface`. Columns are separated by that tonal step, not by borders; a border remains only under the stage bar, where two `--surface` areas meet. New sessions use flat unlit color dots; simulated spherical shading is an explicit optional view. Independent sample swatches always stay flat. No decorative glass or page shadows. Feedback floats in a fixed status region without moving controls.
 
 ## Shapes
 
-The workbench uses `--radius: 10px`, controls 4–7 px. A viewport-wide mobile workbench has no outer radius or page margin.
+The workbench itself has no outer radius. Controls and list items use 4–7 px.
 
 ## Components
 

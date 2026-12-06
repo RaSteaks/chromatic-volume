@@ -151,10 +151,11 @@ function wavelengthTicks(
   f: Frame,
   points: XY[],
   center: XY = [0.33, 0.33],
+  yTicks: number[] = [],
   marks = [460, 480, 490, 500, 510, 520, 540, 560, 580, 600, 620, 700],
 ) {
   ctx.save();
-  ctx.font = '10px ui-monospace, monospace';
+  ctx.font = '11px ui-monospace, monospace';
   ctx.fillStyle = INK.text;
   ctx.strokeStyle = INK.text;
   const compact = f.width < 340;
@@ -187,6 +188,28 @@ function wavelengthTicks(
       labelX = sx + 5;
     }
     const labelY = sy - ny * 9;
+    // A number left of the plot shares the column of y-axis tick labels; where
+    // it would sit on one (520 nm beside the top tick), start it inside the plot.
+    const textWidth = ctx.measureText(String(w)).width;
+    const leftEdge =
+      ctx.textAlign === 'right'
+        ? labelX - textWidth
+        : ctx.textAlign === 'center'
+          ? labelX - textWidth / 2
+          : labelX;
+    const midY =
+      ctx.textBaseline === 'bottom'
+        ? labelY - 5.5
+        : ctx.textBaseline === 'top'
+          ? labelY + 5.5
+          : labelY;
+    if (
+      leftEdge < f.left &&
+      yTicks.some((v) => Math.abs(f.sy(v) - midY) < 11)
+    ) {
+      ctx.textAlign = 'left';
+      labelX = f.left + 3;
+    }
     if (compact) {
       // Some labels sit on the bright spectral fill at phone sizes.
       ctx.save();
@@ -320,7 +343,13 @@ function horseshoe({ host, controls, readout }: FigureContext) {
         polyline(ctx, f, [...ten, ten[0]], '#f0b35e', 1.2, [5, 3]);
       }
       if (!zoomed) {
-        wavelengthTicks(ctx, f, shape, P([0.3127, 0.329]));
+        wavelengthTicks(
+          ctx,
+          f,
+          shape,
+          P([0.3127, 0.329]),
+          ticks(f.y[0], f.y[1], step),
+        );
         const first = shape[0],
           last = shape[shape.length - 1];
         label(
@@ -330,11 +359,11 @@ function horseshoe({ host, controls, readout }: FigureContext) {
           f.sy((first[1] + last[1]) / 2) + 12,
           INK.text,
           'left',
-          10,
+          11,
         );
       }
       const planck = planckianLocus().map(P);
-      polyline(ctx, f, planck, '#141619', 2.2);
+      polyline(ctx, f, planck, '#161616', 2.2);
       polyline(ctx, f, planck, '#f6f1e8', 1.2);
       polyline(ctx, f, daylight.map(P), '#7ea6e8', 1.4, [4, 3]);
       for (const t of [2000, 2500, 3000, 4000, 5000, 6500, 10000]) {
@@ -349,13 +378,13 @@ function horseshoe({ host, controls, readout }: FigureContext) {
             f.sy(y) - 6,
             INK.bright,
             'left',
-            10,
+            11,
           );
         }
       }
       const gamut = gamutPrimaries[gamutIndex];
       const triangle = gamut.xy.map(P);
-      polyline(ctx, f, [...triangle, triangle[0]], '#141619', 3.2);
+      polyline(ctx, f, [...triangle, triangle[0]], '#161616', 3.2);
       polyline(ctx, f, [...triangle, triangle[0]], INK.bright, 1.6);
       // The data rectangle fits the selected primaries. The legend belongs
       // to the canvas so it stays put when the coordinate range changes.
@@ -373,7 +402,7 @@ function horseshoe({ host, controls, readout }: FigureContext) {
           12,
           INK.text,
           'right',
-          10,
+          11,
         );
       }
       if (point) {
@@ -665,7 +694,7 @@ function macAdam({ host, controls, readout }: FigureContext) {
       polyline(ctx, f, [...shape, shape[0]], '#ffffff90', 1.2);
       for (const e of ellipses) {
         const points = e.xy.map((p, i) => mix(p, e.uv[i]));
-        polyline(ctx, f, points, '#141619', 3);
+        polyline(ctx, f, points, '#161616', 3);
         polyline(ctx, f, points, e.color, 1.6);
       }
       label(
@@ -675,7 +704,7 @@ function macAdam({ host, controls, readout }: FigureContext) {
         f.top + 12,
         INK.text,
         'left',
-        10,
+        11,
       );
       plot.canvas.dataset.progress = t.toFixed(2);
     },
@@ -785,9 +814,9 @@ function hueLines({ host, controls, readout }: FigureContext) {
         const color = css(line.rgb as unknown as Vec3);
         const lab = line.lab.map(xyzToXy),
           ok = line.oklab.map(xyzToXy);
-        polyline(ctx, f, lab, '#141619', strong ? 4.5 : 3);
+        polyline(ctx, f, lab, '#161616', strong ? 4.5 : 3);
         polyline(ctx, f, lab, color, strong ? 2.4 : 1.2, [5, 4]);
-        polyline(ctx, f, ok, '#141619', strong ? 4.5 : 3);
+        polyline(ctx, f, ok, '#161616', strong ? 4.5 : 3);
         polyline(ctx, f, ok, color, strong ? 2.4 : 1.2);
       }
       label(
@@ -797,7 +826,7 @@ function hueLines({ host, controls, readout }: FigureContext) {
         f.top + 12,
         INK.text,
         'left',
-        10,
+        11,
       );
       // Ramps: grey → primary at constant hue and lightness.
       const focusLine = lines.find((l) => l.id === focus)!;

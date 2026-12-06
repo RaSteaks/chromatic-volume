@@ -67,7 +67,7 @@ function marker(
     f.top + 12,
     INK.text,
     x < 0 ? 'right' : 'left',
-    10,
+    11,
   );
 }
 interface Summary<C extends Curve> {
@@ -147,7 +147,7 @@ function curveFigure<C extends Curve>(options: {
         let left = 56;
         if (options.strips) {
           ctx.save();
-          ctx.font = labelFont(10);
+          ctx.font = labelFont(11);
           for (const curve of shown) {
             left = Math.max(
               left,
@@ -233,7 +233,7 @@ function curveFigure<C extends Curve>(options: {
               y + stripHeight / 2,
               c.color,
               'right',
-              10,
+              11,
             );
             y += stripHeight + 4;
           }
@@ -459,7 +459,7 @@ export const toneCurves: Curve[] = [
   {
     id: 'clip',
     name: '直接裁剪',
-    color: '#8a8d97',
+    color: '#8d8d8d',
     dash: [4, 4],
     value: (x) => encode(x),
   },
@@ -556,7 +556,7 @@ function hdCurve({ host, controls, readout }: FigureContext) {
         f.sy(dmin) - 9,
         INK.text,
         'left',
-        10,
+        11,
       );
       polyline(
         ctx,
@@ -569,7 +569,7 @@ function hdCurve({ host, controls, readout }: FigureContext) {
         1,
         [3, 4],
       );
-      label(ctx, '最大密度', f.left + 8, f.sy(dmax) - 9, INK.text, 'left', 10);
+      label(ctx, '最大密度', f.left + 8, f.sy(dmax) - 9, INK.text, 'left', 11);
       const tangent = (x: number) => density(-1) + gamma * (x + 1);
       polyline(
         ctx,

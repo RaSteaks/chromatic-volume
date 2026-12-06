@@ -1574,9 +1574,9 @@ function exportImage() {
   canvas.width = 1600;
   canvas.height = 900;
   const ctx = canvas.getContext('2d', canvasSettings)!;
-  ctx.fillStyle = '#141619';
+  ctx.fillStyle = '#161616';
   ctx.fillRect(0, 0, 1600, 900);
-  ctx.fillStyle = '#eeeff4';
+  ctx.fillStyle = '#efefef';
   ctx.font = '24px sans-serif';
   const compared = compareModel();
   ctx.fillText(
@@ -1626,7 +1626,7 @@ function exportImage() {
     visibleOverlays(i === 0 ? sourcePlot : rightPlot).forEach((overlay, j) => {
       ctx.fillStyle = overlay.color;
       ctx.fillRect(x, 751 + 22 * j, 16, 2);
-      ctx.fillStyle = '#eeeff4';
+      ctx.fillStyle = '#efefef';
       ctx.fillText(overlay.name, x + 24, 756 + 22 * j, 695);
     });
   });
@@ -1664,7 +1664,7 @@ function exportImage() {
     metadata.push(state.interpolation, `DOMAIN clamped: ${clippedInputs}`);
   else if (!isLook()) metadata.push(`Color loss: ${plot.losses}`);
   ctx.fillText(metadata.join(' | '), 40, 835, 1520);
-  ctx.fillStyle = '#a0a3ae';
+  ctx.fillStyle = '#a3a3a3';
   ctx.font = '16px sans-serif';
   ctx.fillText(
     `${plot.count} ${getTarget(state.source)!.name} samples | ${isLook() ? 'Look strength' : 'Plot morph'}: ${Math.round(state.strength * 100)}% | ${getTarget(state.target)?.white ?? 'RGB response'}`,

@@ -283,7 +283,7 @@ export class VolumeView {
     }
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, this.width, this.height);
-    ctx.fillStyle = '#141619';
+    ctx.fillStyle = '#161616';
     ctx.fillRect(0, 0, this.width, this.height);
     ctx.lineWidth = 1;
     // Both views share camera and plot units; model-specific axis scaling is explicit in the inspector.
@@ -352,7 +352,7 @@ export class VolumeView {
         axisLabels.push({
           point: origin,
           text: data.guides.originLabel,
-          color: '#a0a3ae',
+          color: '#a3a3a3',
         });
       }
     }
@@ -433,7 +433,7 @@ export class VolumeView {
     }
     // Numeric endpoints often coincide with sampled black, white or primaries.
     // Draw labels last with a backing so points cannot hide the actual scale.
-    ctx.font = '10px ui-monospace, monospace';
+    ctx.font = '11px ui-monospace, monospace';
     for (const label of axisLabels) {
       const point = this.project(label.point);
       if (
@@ -455,7 +455,7 @@ export class VolumeView {
         12,
         this.height - 3,
       );
-      ctx.fillStyle = '#141619';
+      ctx.fillStyle = '#161616';
       ctx.fillRect(x - 2, y - 11, textWidth + 4, 14);
       ctx.fillStyle = label.color;
       ctx.fillText(label.text, x, y);

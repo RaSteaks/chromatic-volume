@@ -433,10 +433,10 @@ test('Look tracking follows the colour toggle and exports only applicable metada
       const ctx = canvas.getContext('2d')!;
       ctx.drawImage(image, 0, 0);
       const actual = ctx.getImageData(40, 818, 1520, 22).data;
-      ctx.fillStyle = '#141619';
+      ctx.fillStyle = '#161616';
       ctx.fillRect(0, 818, 1600, 22);
       ctx.font = '13px sans-serif';
-      ctx.fillStyle = '#eeeff4';
+      ctx.fillStyle = '#efefef';
       ctx.fillText(
         'DISPLAY: sRGB | AXES: Equal-unit axes | DOTS: Flat | COLORS: Actual output',
         40,
@@ -710,9 +710,9 @@ test('exported PNG labels match comparison and common plotting models', async ({
         reference.width = image.width;
         reference.height = image.height;
         const context = reference.getContext('2d')!;
-        context.fillStyle = '#141619';
+        context.fillStyle = '#161616';
         context.fillRect(0, 0, reference.width, reference.height);
-        context.fillStyle = '#eeeff4';
+        context.fillStyle = '#efefef';
         context.font = '24px sans-serif';
         context.fillText(expected.leftTitle, 40, 55);
         context.font = '13px sans-serif';
