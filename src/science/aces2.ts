@@ -444,12 +444,9 @@ function hueGamut(h: number, p: ODTParams): HueGamut {
   const cusp: [number, number] = [lerp(lo[0], hi[0], t), lerp(lo[1], hi[1], t)];
   return {
     cusp,
-    // The CTL weights the hull gamma by h − h_lo, assuming ~1° spacing.
-    gammaTopInv: lerp(
-      p.upperHullGammaInv[i - 1],
-      p.upperHullGammaInv[i],
-      h - p.hues[i - 1],
-    ),
+    // Corner hues make these intervals nonuniform. OCIO 2.6 interpolates the
+    // upper-hull exponent with the same fractional weight as cusp J and M.
+    gammaTopInv: lerp(p.upperHullGammaInv[i - 1], p.upperHullGammaInv[i], t),
     focusJ: focusJFor(cusp[0], p.midJ, p.limitJMax),
     threshold: lerp(cusp[0], p.limitJMax, FOCUS_GAIN_BLEND),
   };

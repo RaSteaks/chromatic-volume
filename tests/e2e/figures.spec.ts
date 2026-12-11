@@ -115,6 +115,166 @@ test('pointing at the chromaticity diagram reads xy, u′v′, CCT and Duv', asy
   await expect(canvas).toHaveAttribute('data-plane', 'xy');
 });
 
+test('CIE reference points distinguish daylight from a blackbody and retain high-temperature readings', async ({
+  page,
+}) => {
+  await page.goto('/?fig=cie1931');
+  const preset = page.getByLabel('读数位置');
+  const readout = page.locator('.figure-readout');
+  await preset.selectOption('d65');
+  await expect(readout).toContainText('Duv +0.0032');
+  await preset.selectOption('planck6504');
+  await expect(readout).toContainText('CCT 6504 K  Duv +0.0000');
+  await preset.selectOption('planck99000');
+  await page.getByRole('button', { name: 'xy', exact: true }).click();
+  await expect(readout).toContainText('CCT 99000 K  Duv +0.0000');
+  await preset.selectOption('free');
+  await expect(readout).toContainText('在图中选取要读取的位置');
+});
+
+test('PQ nominal grey and 18 percent display light retain distinct Full and Legal codes', async ({
+  page,
+}) => {
+  await page.goto('/?fig=transfer');
+  const summary = page
+    .locator('.readout-list')
+    .filter({ hasText: '码值与余量' });
+  const grey = summary
+    .getByText('PQ', { exact: true })
+    .locator('xpath=following-sibling::span[2]');
+  await expect(grey).toHaveText('389');
+  await expect(summary).toContainText('36.54 cd/m²、码值 420');
+  await page.getByRole('button', { name: 'Legal range' }).click();
+  await expect(grey).toHaveText('397');
+  await expect(summary).toContainText('36.54 cd/m²、码值 424');
+  await page.screenshot({
+    path: 'artifacts/science-fixes/pq-reference.png',
+    fullPage: true,
+  });
+});
+
+test('TM-30 exposes selected sample hues and the matching reference spectrum', async ({
+  page,
+}) => {
+  await page.goto('/?fig=tm30');
+  await page.getByLabel('光源', { exact: true }).selectOption('HP1');
+  const bin = page.getByLabel('色相区间', { exact: true });
+  await bin.selectOption('12');
+  const info = page.locator('.figure-readout');
+  await expect(info).toContainText('287.03°');
+  await expect(
+    info.getByText('参考样本数').locator('xpath=following-sibling::span[1]'),
+  ).toHaveText('5');
+  await page.getByRole('button', { name: '等亮光谱' }).click();
+  await expect(bin).toBeHidden();
+  await expect(page.locator('.figure-host canvas')).toHaveAttribute(
+    'data-view',
+    'spectrum',
+  );
+  await page.screenshot({
+    path: 'artifacts/science-fixes/tm30-spectra.png',
+    fullPage: true,
+  });
+  await page.getByRole('button', { name: '色矢量', exact: true }).click();
+  await expect(bin).toHaveValue('12');
+  await expect(info).toContainText('287.03°');
+});
+
+test('Luther fits retain the native Sigma grid and permit equal-grid camera comparisons', async ({
+  page,
+}) => {
+  await page.goto('/?fig=luther');
+  await page.getByRole('button', { name: /Sigma/ }).click();
+  const info = page.locator('.figure-readout');
+  await expect(info).toContainText('10 nm 间隔 · 29 个实测波长');
+  await expect(info).toContainText('36.1%');
+  await page.getByRole('button', { name: /Nikon/ }).click();
+  await expect(info).toContainText('5 nm 间隔 · 81 个实测波长');
+  await page.getByRole('button', { name: '四机共同网格' }).click();
+  await expect(info).toContainText('400–680 nm · 10 nm 间隔 · 29 个实测波长');
+  await expect(info).toContainText('29.7%');
+});
+
+test('D50 readouts and the displayed patches distinguish reinterpretation from Bradford adaptation', async ({
+  page,
+}) => {
+  await page.goto('/?fig=white-adaptation&display=srgb');
+  const info = page.locator('.figure-readout');
+  // Colour Science: Lab and CIEDE2000 evaluated with the same D50 white.
+  await expect(info).toContainText('ΔE₀₀ = 8.903');
+  const canvas = page.locator('.figure-host canvas');
+  await expect(canvas).toHaveAttribute('data-painted', /\d+/);
+  const chips = await canvas.evaluate((c: HTMLCanvasElement) => {
+    const ctx = c.getContext('2d')!;
+    const band = Math.min(c.clientWidth - 32, 570) / 3;
+    return [0, 1, 2].map((i) =>
+      Array.from(
+        ctx
+          .getImageData(
+            Math.floor(
+              ((c.clientWidth / 2 + (i - 1) * band) * c.width) / c.clientWidth,
+            ),
+            Math.floor(((c.clientHeight - 29) * c.height) / c.clientHeight),
+            1,
+            1,
+          )
+          .data.slice(0, 3),
+      ),
+    );
+  });
+  expect(chips[0]).toEqual([118, 118, 118]);
+  expect(chips[2]).toEqual(chips[0]);
+  expect(chips[1]).not.toEqual(chips[0]);
+  await page.screenshot({
+    path: 'artifacts/science-fixes/white-adaptation.png',
+    fullPage: true,
+  });
+  await page.getByRole('button', { name: 'Rec.709 红' }).click();
+  await expect(info).toContainText('ΔE₀₀ = 2.603');
+  await expect(info).toContainText('0.43607');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect
+    .poll(() =>
+      canvas.evaluate(
+        (c: HTMLCanvasElement) =>
+          c.width === Math.round(c.clientWidth * Math.min(devicePixelRatio, 2)),
+      ),
+    )
+    .toBe(true);
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth))
+    .toBe(390);
+  await page.screenshot({
+    path: 'artifacts/science-fixes/white-adaptation-mobile.png',
+    fullPage: true,
+  });
+  await page.locator('.source-details summary').click();
+  await expect(
+    page.getByRole('link', { name: 'W3C · D65 与 D50 转换公式' }),
+  ).toHaveAttribute(
+    'href',
+    'https://www.w3.org/TR/css-color-4/#color-conversion-code',
+  );
+});
+
+test('AgX gives the Blender reference only for comparable samples', async ({
+  page,
+}) => {
+  await page.goto('/?fig=agx');
+  const info = page.locator('.figure-readout');
+  await expect(info).toContainText('0.46136');
+  await page.getByRole('button', { name: '蓝色对照' }).click();
+  await expect(info).toContainText('−1.625 EV');
+  await expect(info).toContainText('0.22238');
+  await expect(info).toContainText('0.01124');
+  await page.screenshot({
+    path: 'artifacts/science-fixes/agx-blue.png',
+    fullPage: true,
+  });
+  await page.getByRole('button', { name: '高亮红' }).click();
+  await expect(info).not.toContainText('Blender 4.3.0');
+});
+
 test('curve code values switch between full and legal range', async ({
   page,
 }) => {

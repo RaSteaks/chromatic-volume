@@ -230,7 +230,7 @@ export const colorTargets: ColorTarget[] = [
       'sRGB 的色相、饱和度与明度表示。HSL 明度不是感知明度，不能用于跨色相比较亮度。',
     route: 'sRGB → H、S、L',
     layout:
-      'H 绕竖轴旋转。S 从 0 到 100% 对应半径 0–0.5，L 从 0 到 100% 对应高度差 1。',
+      'H 绕竖轴旋转。S 从 0 到 100% 对应半径 0–0.5，L 从 0 到 100% 对应高度差 1。宽色域源可超出 sRGB 的这一标称范围。',
     kind: 'hsl',
   },
   {
@@ -244,7 +244,7 @@ export const colorTargets: ColorTarget[] = [
       'sRGB 的色相、饱和度与最大通道值表示。V 为 RGB 最大值，不是测量亮度。',
     route: 'sRGB → H、S、V',
     layout:
-      'H 绕竖轴旋转。S 从 0 到 100% 对应半径 0–0.5，V 从 0 到 100% 对应高度差 1。',
+      'H 绕竖轴旋转。S 从 0 到 100% 对应半径 0–0.5，V 从 0 到 100% 对应高度差 1。宽色域源可超出 sRGB 的这一标称范围。',
     kind: 'hsv',
   },
 ];
@@ -259,7 +259,7 @@ colorTargets.push(
     'rec1886',
     'Rec.709 · BT.1886',
     'D65',
-    'Rec.709 基色与 BT.1886 显示 EOTF；本预设黑位 0、白位 100 cd/m²，等价于 Gamma 2.4。LUT 配置可调整黑白位。',
+    'Rec.709 基色与 BT.1886 显示 EOTF。本预设黑位 0、白位 100 cd/m²，非负通道与 Gamma 2.4 相同。负通道归零。LUT 配置可调整黑白位。',
   ),
 );
 const wide = (id: string, name: string, description: string) => ({
@@ -424,7 +424,8 @@ const highlights: Record<string, string> = {
   hsl: '圆柱以饱和度为半径。六个 RGB 原色与二次色位于 L = 50%，黑白位于中性轴两端。另见「HSL 双六棱锥」。',
   hsv: '圆柱参数图：色相绕轴，饱和度为半径。另见「HSV 六棱锥」。',
   rec709: 'BT.709 OETF 与 sRGB 曲线略有不同，暗部的点距随之改变。',
-  rec1886: 'BT.1886 是显示端曲线；黑位为 0 时与 Gamma 2.4 相同。',
+  rec1886:
+    'BT.1886 是显示端曲线。黑位为 0 时，非负通道与 Gamma 2.4 相同，负通道归零。',
 };
 for (const target of colorTargets)
   target.highlight ??= highlights[target.id] ?? target.description;

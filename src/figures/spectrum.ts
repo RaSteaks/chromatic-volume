@@ -15,6 +15,7 @@ import {
 import {
   A_SPD,
   blackbodySpd,
+  blackbodyXy,
   CAMERAS,
   cctDuv,
   CMF,
@@ -310,7 +311,7 @@ function blackbody({ host, controls, readout }: FigureContext) {
   const info = el('div', { class: 'readout-list' });
   readout.append(info);
   const planck = Array.from({ length: 80 }, (_, i) =>
-    xyzToXy(emissionToXYZ(blackbodySpd(1500 * (12000 / 1500) ** (i / 79)))),
+    blackbodyXy(1500 * (12000 / 1500) ** (i / 79)),
   );
   const plot = createCanvas(
     host,
@@ -329,8 +330,8 @@ function blackbody({ host, controls, readout }: FigureContext) {
       spectrumBand(ctx, f);
       for (const t of reference)
         polyline(ctx, f, series(blackbodySpd(t)), '#ffffff1c', 1);
-      const xyz = emissionToXYZ(blackbodySpd(temperature));
-      const color = css(chromaticityColor(xyz));
+      const xy = blackbodyXy(temperature);
+      const color = css(chromaticityColor(xyToXYZ(xy)));
       polyline(ctx, f, series(blackbodySpd(temperature)), color, 2.6);
       label(
         ctx,
@@ -357,7 +358,7 @@ function blackbody({ host, controls, readout }: FigureContext) {
       ctx.fillRect(-6, -6, size + 12, size + 12);
       polyline(ctx, g, [...locus, locus[0]], '#ffffff70', 1);
       polyline(ctx, g, planck, '#ffffffa0', 1.2);
-      const [x, y] = xyzToXy(xyz);
+      const [x, y] = xy;
       dot(ctx, g.sx(x), g.sy(y), color);
       ctx.restore();
       plot.canvas.dataset.temperature = temperature.toFixed(0);
@@ -365,8 +366,7 @@ function blackbody({ host, controls, readout }: FigureContext) {
     '黑体辐射光谱',
   );
   const update = () => {
-    const xyz = emissionToXYZ(blackbodySpd(temperature));
-    const [x, y] = xyzToXy(xyz);
+    const [x, y] = blackbodyXy(temperature);
     const peak = WIEN / temperature;
     const result = cctDuv([x, y]);
     const uv = xyToUvPrime([x, y]);
@@ -389,7 +389,7 @@ function blackbody({ host, controls, readout }: FigureContext) {
       ),
       swatch(
         '色度示意',
-        chromaticityColor(xyz),
+        chromaticityColor(xyToXYZ([x, y])),
         `${displayName} · 负通道裁剪，最大线性通道归一为 1`,
       ),
     );
@@ -668,9 +668,9 @@ export function tm30Vectors(source: (typeof tm30.sources)[number]) {
   return source.reference.map((ref, j) => {
     const test = source.test[j];
     const norm = Math.hypot(ref[0], ref[1]);
-    // Rcs,hj and Rhs,hj project the normalized displacement onto the
-    // radial and tangential axes at the centre of the 22.5° hue bin.
-    const angle = ((j + 0.5) * 2 * Math.PI) / 16;
+    // TM-30 §4.5 locates the arrow at the mean reference CES hue; the
+    // nominal bin centre is used for the separate Rcs/Rhs projections.
+    const angle = (source.referenceHue[j] * Math.PI) / 180;
     const base: [number, number] = [Math.cos(angle), Math.sin(angle)];
     return {
       base,
@@ -683,16 +683,38 @@ export function tm30Vectors(source: (typeof tm30.sources)[number]) {
 }
 function tm30Figure({ host, controls, readout }: FigureContext) {
   let source = tm30.sources[2];
+  let view: 'vector' | 'spectrum' = 'vector';
+  let bin = 0;
   const info = el('div', { class: 'readout-list' });
   readout.append(info);
   const plot = createCanvas(
     host,
     (ctx, width, height) => {
+      plot.canvas.dataset.source = source.id;
+      plot.canvas.dataset.view = view;
+      if (view === 'spectrum') {
+        const peak = Math.max(...source.spd, ...source.referenceSpd);
+        const tick = peak > 5 ? 2 : 0.5;
+        const top = Math.ceil(peak / tick) * tick;
+        const f = frame(width, height, LAMBDA, [0, top], spectralPad);
+        axes(ctx, f, {
+          xTicks: ticks(400, 780, 50),
+          yTicks: ticks(0, top, tick),
+          xLabel: '波长 nm',
+          xLabelOffset: 48,
+          yLabel: '相对光谱功率',
+        });
+        spectrumBand(ctx, f);
+        polyline(ctx, f, series(source.referenceSpd), INK.bright, 1.7, [5, 4]);
+        polyline(ctx, f, series(source.spd), SERIES[0], 2.2);
+        label(ctx, '实线：被测光源   虚线：参考光源', f.left + 6, f.top + 12);
+        return;
+      }
       const f = frame(
         width,
         height,
-        [-1.45, 1.45],
-        [-1.45, 1.45],
+        [-1.5, 1.5],
+        [-1.5, 1.5],
         { left: 20, right: 20, top: 20, bottom: 20 },
         true,
       );
@@ -718,14 +740,6 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
       ctx.stroke();
       ctx.setLineDash([]);
       const points = tm30Vectors(source);
-      ctx.lineWidth = 1.4;
-      for (const p of points) {
-        ctx.strokeStyle = '#ffffffb0';
-        ctx.beginPath();
-        ctx.moveTo(f.sx(p.base[0]), f.sy(p.base[1]));
-        ctx.lineTo(f.sx(p.test[0]), f.sy(p.test[1]));
-        ctx.stroke();
-      }
       polyline(
         ctx,
         f,
@@ -733,8 +747,43 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
         '#f05a5a',
         2.4,
       );
-      for (const p of points)
-        dot(ctx, f.sx(p.test[0]), f.sy(p.test[1]), '#f05a5a');
+      for (const [j, p] of points.entries()) {
+        const x = f.sx(p.test[0]),
+          y = f.sy(p.test[1]);
+        const dx = x - f.sx(p.base[0]),
+          dy = y - f.sy(p.base[1]);
+        const length = Math.hypot(dx, dy);
+        ctx.strokeStyle = j === bin ? INK.bright : '#ffffffb0';
+        ctx.lineWidth = j === bin ? 2 : 1.4;
+        ctx.beginPath();
+        ctx.moveTo(x - dx, y - dy);
+        ctx.lineTo(x, y);
+        // Near-zero shifts (notably illuminant A) have no drawable direction.
+        if (length >= 5) {
+          const size = Math.min(6, length / 2) / length;
+          ctx.lineTo(x - size * (dx + dy * 0.5), y - size * (dy - dx * 0.5));
+          ctx.moveTo(x, y);
+          ctx.lineTo(x - size * (dx - dy * 0.5), y - size * (dy + dx * 0.5));
+        }
+        ctx.stroke();
+      }
+      const selected = points[bin];
+      ctx.strokeStyle = INK.bright;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(
+        f.sx(selected.base[0]) - 3,
+        f.sy(selected.base[1]) - 3,
+        6,
+        6,
+      );
+      label(
+        ctx,
+        `h${bin + 1}`,
+        f.sx(selected.base[0] * 1.18),
+        f.sy(selected.base[1] * 1.18),
+        INK.bright,
+        'center',
+      );
       label(
         ctx,
         '虚线圆：参考光源    红线：被测光源',
@@ -744,9 +793,23 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
         'left',
         11,
       );
-      plot.canvas.dataset.source = source.id;
     },
-    'TM-30 色矢量图',
+    'TM-30 光源比较，色矢量和等亮光谱',
+  );
+  const binControl = step(
+    '',
+    select(
+      '色相区间',
+      source.rcs.map((_, j) => ({
+        id: String(j),
+        name: `h${j + 1} · ${22.5 * j}–${22.5 * (j + 1)}°`,
+      })),
+      String(bin),
+      (v) => {
+        bin = Number(v);
+        update();
+      },
+    ),
   );
   const update = () => {
     const rcs = source.rcs;
@@ -765,11 +828,26 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
           ['Rg', source.rg.toFixed(0)],
           ['CCT', `${Math.round(source.cct)} K`],
           ['Duv', source.duv.toFixed(4)],
-          ['Rcs,h1', pct(rcs[0])],
           [`Rcs,h${worst + 1}（|最大|）`, pct(rcs[worst])],
         ],
       ),
+      view === 'vector'
+        ? readoutTable(
+            [`选中 h${bin + 1}`, '值'],
+            [
+              ['参考样本数', String(source.counts[bin])],
+              ['参考平均色相', `${source.referenceHue[bin].toFixed(2)}°`],
+              ['局部色度偏移 Rcs', pct(rcs[bin])],
+              ['局部色相偏移 Rhs', source.rhs[bin].toFixed(4)],
+            ],
+          )
+        : el(
+            'span',
+            { class: 'muted' },
+            '380–780 nm，5 nm 采样。两条光谱按 CIE 1931 ȳ 加权到相同的相对 Y；曲线高度保留谱峰之间的比例。',
+          ),
     );
+    binControl.hidden = view !== 'vector';
     plot.redraw();
   };
   controls.append(
@@ -785,19 +863,47 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
         },
       ),
     ),
+    step(
+      '图形',
+      segmented(
+        'TM-30 图形',
+        [
+          { id: 'vector', name: '色矢量' },
+          { id: 'spectrum', name: '等亮光谱' },
+        ] as const,
+        view,
+        (v) => {
+          view = v;
+          update();
+        },
+      ),
+    ),
+    binControl,
   );
   update();
   return () => plot.destroy();
 }
 
 // ------------------------------------------------------------ camera vs CMF
-function solveFit(camera: {
-  start: number;
-  r: number[];
-  g: number[];
-  b: number[];
-}) {
-  const offset = (camera.start - 380) / 5;
+export function fitCameraSensitivity(
+  camera: (typeof CAMERAS)[string],
+  commonGrid: boolean,
+) {
+  // All four instruments have measured samples on the common 10 nm grid.
+  // Neither the sensor nor the observer needs interpolation for these fits.
+  const samples = camera.r.flatMap((r, i) => {
+    const nm = camera.start + i * camera.step;
+    if (commonGrid && (nm < 400 || nm > 680 || (nm - 400) % 10 !== 0))
+      return [];
+    const k = (nm - WAVELENGTHS[0]) / (WAVELENGTHS[1] - WAVELENGTHS[0]);
+    return [
+      {
+        nm,
+        sensor: [r, camera.g[i], camera.b[i]] as Vec3,
+        observer: [CMF.x[k], CMF.y[k], CMF.z[k]] as Vec3,
+      },
+    ];
+  });
   const cc: Mat3 = [
       [0, 0, 0],
       [0, 0, 0],
@@ -808,10 +914,7 @@ function solveFit(camera: {
       [0, 0, 0],
       [0, 0, 0],
     ];
-  camera.r.forEach((_, i) => {
-    const c: Vec3 = [camera.r[i], camera.g[i], camera.b[i]];
-    const k = i + offset;
-    const x: Vec3 = [CMF.x[k], CMF.y[k], CMF.z[k]];
+  samples.forEach(({ sensor: c, observer: x }) => {
     for (let p = 0; p < 3; p++)
       for (let q = 0; q < 3; q++) {
         cc[p][q] += c[p] * c[q];
@@ -831,36 +934,37 @@ function solveFit(camera: {
     total = 0;
   const channelError = [0, 0, 0],
     channelTotal = [0, 0, 0];
-  const fitted = camera.r.map((_, i) => {
-    const value = multiply(M, [camera.r[i], camera.g[i], camera.b[i]]);
-    const k = i + offset;
-    const target = [CMF.x[k], CMF.y[k], CMF.z[k]];
+  const fitted = samples.map(({ nm, sensor, observer: target }) => {
+    const value = multiply(M, sensor);
     value.forEach((v, axis) => {
       error += (v - target[axis]) ** 2;
       total += target[axis] ** 2;
       channelError[axis] += (v - target[axis]) ** 2;
       channelTotal[axis] += target[axis] ** 2;
     });
-    return value;
+    return { nm, value };
   });
   return {
-    M,
     fitted,
-    offset,
     residual: Math.sqrt(error / total),
     channels: channelError.map((e, i) => Math.sqrt(e / channelTotal[i])),
   };
 }
 function cameraFigure({ host, controls, readout }: FigureContext) {
-  const names = Object.keys(CAMERAS);
-  let name = names[0];
+  // Preserve Colour's dataset keys and show the camera model with its usual spelling.
+  const choices = Object.keys(CAMERAS).map((id) => ({
+    id,
+    name: id.replace('SDMerill', 'SD Merrill').replace(/ \(.+\)$/, ''),
+  }));
+  let choice = choices[0];
+  let commonGrid = false;
+  let fit: ReturnType<typeof fitCameraSensitivity>;
   const info = el('div', { class: 'readout-list' });
   readout.append(info);
   const plot = createCanvas(
     host,
     (ctx, width, height) => {
-      const camera = CAMERAS[name];
-      const fit = solveFit(camera);
+      const camera = CAMERAS[choice.id];
       const half = (height - 10) / 2;
       const top = frame(width, half, LAMBDA, [0, 1.05], {
         ...spectralPad,
@@ -873,19 +977,25 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         yLabel: '相机灵敏度（归一）',
         yFormat: (v) => v.toFixed(1),
       });
-      (['r', 'g', 'b'] as const).forEach((c, i) =>
-        polyline(
-          ctx,
-          top,
-          series(
-            camera[c].map((v) => v / peak),
-            camera.start,
-          ),
-          SERIES[i],
-          2,
-        ),
+      (['r', 'g', 'b'] as const).forEach((c, i) => {
+        const measured = series(
+          camera[c].map((v) => v / peak),
+          camera.start,
+          camera.step,
+        );
+        polyline(ctx, top, measured, SERIES[i], 1.4);
+        for (const [nm, value] of measured)
+          dot(ctx, top.sx(nm), top.sy(value), SERIES[i], 1.6);
+      });
+      label(
+        ctx,
+        choice.name,
+        top.left + 10,
+        top.top + 14,
+        INK.bright,
+        'left',
+        12,
       );
-      label(ctx, name, top.left + 10, top.top + 14, INK.bright, 'left', 12);
       ctx.save();
       ctx.translate(0, half + 10);
       const all = [...CMF.x, ...CMF.y, ...CMF.z];
@@ -893,7 +1003,10 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         width,
         half,
         LAMBDA,
-        [Math.min(0, ...fit.fitted.flat()) - 0.05, Math.max(...all) * 1.08],
+        [
+          Math.min(0, ...fit.fitted.flatMap((p) => p.value)) - 0.05,
+          Math.max(...all) * 1.08,
+        ],
         spectralPad,
       );
       axes(ctx, bottom, {
@@ -910,9 +1023,7 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         polyline(
           ctx,
           bottom,
-          fit.fitted.map(
-            (v, k) => [camera.start + k * 5, v[i]] as [number, number],
-          ),
+          fit.fitted.map((p) => [p.nm, p.value[i]]),
           SERIES[i],
           2.2,
           [6, 4],
@@ -928,19 +1039,19 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         11,
       );
       ctx.restore();
-      plot.canvas.dataset.camera = name;
+      plot.canvas.dataset.camera = choice.id;
     },
     '相机光谱灵敏度与人眼配色函数',
   );
   const update = () => {
-    const camera = CAMERAS[name];
-    const fit = solveFit(camera);
+    const camera = CAMERAS[choice.id];
+    fit = fitCameraSensitivity(camera, commonGrid);
     info.replaceChildren(
-      el('strong', {}, name),
+      el('strong', {}, choice.name),
       el(
         'span',
         {},
-        `拟合范围 ${camera.start}–${camera.start + (camera.r.length - 1) * 5} nm。Sigma 取 400–680 nm，其余三台取 380–780 nm。`,
+        `拟合范围 ${fit.fitted[0].nm}–${fit.fitted[fit.fitted.length - 1].nm} nm · ${commonGrid ? 10 : camera.step} nm 间隔 · ${fit.fitted.length} 个实测波长`,
       ),
       readoutTable(
         ['', '相对 RMS 残差'],
@@ -957,12 +1068,22 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
   controls.append(
     step(
       '相机',
+      segmented('相机', choices, choice.id, (v) => {
+        choice = choices.find((c) => c.id === v)!;
+        update();
+      }),
+    ),
+    step(
+      '拟合取样',
       segmented(
-        '相机',
-        names.map((n) => ({ id: n, name: n.replace(/ \(.+\)$/, '') })),
-        name,
+        '拟合取样',
+        [
+          { id: 'native', name: '各机实测网格' },
+          { id: 'common', name: '四机共同网格' },
+        ] as const,
+        'native',
         (v) => {
-          name = v;
+          commonGrid = v === 'common';
           update();
         },
       ),
@@ -991,16 +1112,23 @@ const figures: FigureDef[] = [
   },
   {
     id: 'rgb-cmf',
-    conditions: 'Wright & Guild 1931 · 2° · 原色 700 / 546.1 / 435.8 nm',
+    conditions: 'CIE 1931 RGB · 2° · 标准基色 700 / 546.1 / 435.8 nm',
     reading:
       '三条曲线给出用 700 / 546.1 / 435.8 nm 三个原色匹配单色光所需的量 r̄、ḡ、b̄。红色底标出负值区域。所选波长的 xy、u′v′ 和色样由同波长的 CIE 1931 2° XYZ 配色函数求得。',
     grade: 'reference',
     highlight:
-      '高饱和灯光在监视器上可能无法原样重现，三原色配色实验能解释这种范围限制。这里部分波长需要负的配色系数，说明给定三个真实原色无法用全正混合匹配全部光谱色。曲线属于 Wright–Guild 实验原色，并非某款监视器或摄影机的 RGB 响应。',
+      '部分波长需要把一种基色加到待匹配光一侧，读数因而为负。这里的曲线来自 Wright 和 Guild 的实验结果，经换基后统一用 CIE 1931 RGB 的三个标准基色表示。',
     provenance: {
       data: 'Wright & Guild 1931 2° RGB CMFs（Colour Science 0.4.4）',
-      domain: '原色单位按 CIE 1931 约定（等能白下三刺激值相等）',
-      reference: 'CIE 1931；Wright 1928–29；Guild 1931',
+      domain:
+        'Wright 仪器使用 650、530、460 nm。标准化后采用 700、546.1、435.8 nm，基色单位使等能白的三个刺激值相等。',
+      reference: 'CIE 1931；Broadbent 2004，doi:10.1002/col.20020',
+      links: [
+        {
+          label: 'Broadbent · 从原实验到 CIE RGB',
+          href: 'https://doi.org/10.1002/col.20020',
+        },
+      ],
     },
     mount: cmfFigure('rgb'),
   },
@@ -1015,7 +1143,7 @@ const figures: FigureDef[] = [
     provenance: {
       data: '普朗克公式直接计算',
       domain:
-        'CIE 1931 2°；色度由 380–780 nm / 5 nm 积分；CCT 反算用 CIE 1960 uv 最近点',
+        '光谱曲线显示 380–780 nm，每 5 nm 取样。色度与 CCT 采用完整 360–830 nm、1 nm 的 CIE 1931 2° 观察者，CCT 取 CIE 1960 uv 最近点。',
       reference: 'CIE 015:2018（c₂ 取 ITS-90 值）',
     },
     mount: blackbody,
@@ -1058,16 +1186,26 @@ const figures: FigureDef[] = [
     id: 'tm30',
     conditions: 'ANSI/IES TM-30-18 · 99 CES · CAM02-UCS · 16 色相区间',
     reading:
-      '白线从虚线圆上各色相区间的中心出发，表示样本从参考光源到被测光源的平均位移。沿起点半径向外的分量表示色度增加，沿切线的分量表示色相偏移。红色折线连接各终点。',
+      '方框标记所选分区的起点，方向取该区参考样本的平均色相角。箭头指向被测光源的终点，红线连成轮廓。切换「等亮光谱」可比较这对光源的光谱。',
     grade: 'reference',
     highlight:
-      '为布景与服装选灯时，除了色温，还可观察各色相区间相对参考光源的变化。线段表示 99 个样本分组后的平均偏移，Rf 与 Rg 分别概括保真度和色域变化。TM-30 基于人眼色貌模型；这些数值不等于某台电影摄影机的还原误差。',
+      '比较 FL11 与其参考光源的等亮光谱，再看 16 个色相区间各自的偏移。为服装或布景选灯时，Rf 概括整体保真度，Rg 概括色域面积，分区读数能指出哪些色相变化最大。',
     provenance: {
       data: '99 条 CES 光谱与各光源 SPD，Colour Science 0.4.4 离线计算',
       domain:
-        'CCT 与 Duv 使用 CIE 1931 2°。显色评价使用 CIE 1964 10° 与 CAM02-UCS，参考光源按 CCT 取黑体或 CIE D 系列（4000–5000 K 混合）。',
+        'CCT 与 Duv 使用 CIE 1931 2°。显色评价使用 CIE 1964 10° 与 CAM02-UCS，参考光源按 CCT 取黑体或 CIE D 系列（4000–5000 K 混合）。Rcs、Rhs 将归一化位移投影到扇区中线的径向与切向。Rcs 用百分数，Rhs 无量纲。',
       approximation: '扇区底色仅示意',
-      reference: 'ANSI/IES TM-30-18',
+      reference: 'ANSI/IES TM-30-18 §4.5–4.7，色矢量起点见式 58–59',
+      links: [
+        {
+          label: 'IES · TM-30-18 方法说明',
+          href: 'https://ies.org/advocacy/ps-11-18/',
+        },
+        {
+          label: 'PNNL · 光谱与显色计算器',
+          href: 'https://spectralcalculator.pnnl.gov/',
+        },
+      ],
     },
     mount: tm30Figure,
   },
@@ -1075,16 +1213,27 @@ const figures: FigureDef[] = [
     id: 'luther',
     conditions: 'rawtoaces-data 与 NPL 实测灵敏度 · 对 x̄ȳz̄ 的最小二乘 3×3 拟合',
     reading:
-      '上图是相机三个通道的实测光谱灵敏度。下图细实线是 CIE x̄ȳz̄，虚线是用一个 3×3 矩阵从相机灵敏度组合出的最佳近似。残差读数给出两者的差距。',
+      '上图的点标出相机实测波长，连线便于跟踪各通道。下图细实线是 CIE 配色函数，虚线是用 3×3 矩阵拟合的结果。切换取样方式可按同一批波长比较相机。',
     grade: 'reference',
     highlight:
-      '四台都不满足 Luther–Ives 条件，合计残差相近，误差却落在不同通道：ARRI D21 的 x̄、ȳ 残差在四台中最低，z̄ 最高；Sony α7S III 与 Nikon 5100 的三通道残差几乎一致。两台摄影机各自经 3×3 进入同一 XYZ／ACES 后，剩余误差方向不同，多机匹配不能只靠输入矩阵。',
+      '比较不同相机时选「四机共同网格」，每次拟合都使用 400–680 nm 的 29 个实测波长。比较单台相机的通道误差时选「各机实测网格」，可保留该机测得的波段与间隔。',
     provenance: {
       data: 'ARRI D21（scitech，2017）、Sony α7S III（Weta Digital physlight，2025）：AMPAS rawtoaces-data，Apache-2.0；Nikon 5100、Sigma SD Merrill：NPL（Colour Science 0.4.4）',
-      domain: '逐波长、等权最小二乘；目标为 CIE 1931 2°',
+      domain:
+        '在实测网格上按波长等权拟合 CIE 1931 2°。各通道残差为误差向量范数除以目标向量范数，合计使用三个通道的全部分量。',
       approximation:
         '光谱拟合不等于实际相机矩阵（后者按训练色样与光源优化）；D21 是 ALEXA 之前的机型，α7S III 为无反相机，均不代表 ALEXA／VENICE 系列的响应；Sigma SD Merrill 仅 400–680 nm，在测量范围内拟合',
       reference: 'Luther 1927；Ives 1915',
+      links: [
+        {
+          label: 'NPL · Nikon 与 Sigma 实测点',
+          href: 'https://github.com/colour-science/colour/blob/v0.4.4/colour/characterisation/datasets/cameras/dslr/sensitivities.py',
+        },
+        {
+          label: 'rawtoaces · ARRI 与 Sony 原表',
+          href: 'https://github.com/AcademySoftwareFoundation/rawtoaces-data/tree/e9b8503cf8a0641f40e5345d9757bde60c15f423/data/camera',
+        },
+      ],
     },
     mount: cameraFigure,
   },

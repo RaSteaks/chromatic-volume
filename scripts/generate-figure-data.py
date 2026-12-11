@@ -6,8 +6,8 @@ Run with the pinned reference environment (see docs/COLOR-SCIENCE.md):
 
 Outputs
 -------
-src/data/spectral.json   CIE 1931 2° and CIE 1964 10° CMFs, Wright & Guild RGB CMFs, D65 / A,
-                         camera spectral sensitivities (380–780 nm, 5 nm): NPL
+src/data/spectral.json   Full 1 nm 1931 observer for Planckian colorimetry; 5 nm
+                         observer/illuminant plots; native camera measurements: NPL
                          Nikon / Sigma from Colour Science, ARRI D21 and
                          Sony α7S III from scripts/data/rawtoaces-data/.
 src/data/gamuts.json     Original 1 nm CIE 1931 chromaticity locus, Pointer's
@@ -94,14 +94,12 @@ for name, stem in (
         "b": rounded(values[:, 2], 6),
     }
 for name in colour.MSDS_CAMERA_SENSITIVITIES:
-    msds = colour.MSDS_CAMERA_SENSITIVITIES[name].copy()
-    # Sigma data is tabulated at 10 nm between 400 and 680 nm; keep the
-    # measured range explicit instead of extrapolating sensitivities.
-    first, last = msds.shape.start, msds.shape.end
-    msds = msds.align(colour.SpectralShape(first, last, 5))
+    msds = colour.MSDS_CAMERA_SENSITIVITIES[name]
+    # A fitted residual must weight real measurements. Sprague resampling
+    # also creates a negative red sensitivity between Sigma's first two bins.
     cameras[name] = {
-        "start": float(first),
-        "step": 5,
+        "start": int(msds.shape.start),
+        "step": int(msds.shape.interval),
         "r": rounded(msds.values[:, 0], 6),
         "g": rounded(msds.values[:, 1], 6),
         "b": rounded(msds.values[:, 2], 6),
@@ -113,6 +111,11 @@ write(
         "source": "Colour Science 0.4.4 datasets; ARRI / Sony camera sensitivities from AMPAS rawtoaces-data e9b8503 (Apache-2.0)",
         "start": 380,
         "step": 5,
+        "observer1931": {
+            "start": int(locus_observer.shape.start),
+            "step": int(locus_observer.shape.interval),
+            "xyz": rounded(locus_observer.values, 12),
+        },
         "cmf": {
             "x": rounded(cmf_values[:, 0]),
             "y": rounded(cmf_values[:, 1]),
@@ -182,21 +185,34 @@ TM30_SOURCES = {
     "LED-RGB1": "LED-RGB1 三色 LED",
     "LED-V1": "LED-V1 紫光激发 LED",
 }
+def equal_y_spectrum(distribution):
+    # Both plotted SPDs give the photopic Y of the flat spectrum at value 1.
+    values = resample(distribution).values
+    return rounded(values * cmf_values[:, 1].sum() / (values @ cmf_values[:, 1]), 7)
+
+
 tm30 = []
 for key, label in TM30_SOURCES.items():
     sd = colour.SDS_ILLUMINANTS[key].copy()
     spec = colour.quality.colour_fidelity_index_ANSIIESTM3018(sd, additional_data=True)
+    # CVG eqs. 58–59 use the mean of individual reference CES hue angles.
+    # The local shift metrics use the nominal bin centre instead.
+    reference_hues = spec.colorimetry_data[1].JMh[:, 2]
+    bins = [reference_hues[spec.bins == j] for j in range(16)]
     tm30.append(
         {
             "id": key,
             "name": label,
-            "spd": rounded(resample(sd).values / np.max(resample(sd).values), 5),
+            "spd": equal_y_spectrum(sd),
+            "referenceSpd": equal_y_spectrum(spec.sd_reference),
             "cct": round(float(spec.CCT), 1),
             "duv": round(float(spec.D_uv), 5),
             "rf": round(float(spec.R_f), 2),
             "rg": round(float(spec.R_g), 2),
             "test": rounded(spec.averages_test, 5),
             "reference": rounded(spec.averages_reference, 5),
+            "referenceHue": rounded([h.mean() for h in bins], 7),
+            "counts": [int(h.size) for h in bins],
             "rcs": rounded(spec.R_cs, 3),
             "rhs": rounded(spec.R_hs, 4),
         }
@@ -234,10 +250,10 @@ with colour.domain_range_scale("ignore"):
 
 signal = np.linspace(0, 1, 21)
 linear = np.array([0, 1e-4, 1e-3, 0.005, 0.0026, 0.01, 0.0625, 0.18, 0.5, 1, 2, 8, 50])
-temperatures = [2000, 2856, 4000, 5000, 6500, 10000]
+temperatures = [999.9, 1000, 2000, 2856, 4000, 5000, 6500, 10000, 75000, 99000, 100000, 100001]
 bb_xy = [
     colour.XYZ_to_xy(
-        colour.sd_to_XYZ(colour.sd_blackbody(t, SHAPE), cmfs, method="Integration")
+        colour.sd_to_XYZ(colour.sd_blackbody(t, locus_observer.shape), locus_observer, method="Integration")
     ).tolist()
     for t in temperatures
 ]

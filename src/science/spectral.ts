@@ -39,18 +39,36 @@ export function reflectanceToXYZ(
   const k = 1 / emissionToXYZ(illuminant)[1];
   return [X * k, Y * k, Z * k];
 }
+const C2 = 1.4388e-2; // CIE 15 (ITS-90), m·K
 /** Spectral radiance of a Planckian radiator (c₁ cancels in chromaticity). */
 export function planck(wavelengthNm: number, temperature: number): number {
-  const c2 = 1.4388e-2; // CIE 15 (ITS-90) second radiation constant
   const lambda = wavelengthNm * 1e-9;
-  return 1 / (lambda ** 5 * (Math.exp(c2 / (lambda * temperature)) - 1));
+  return 1 / (lambda ** 5 * Math.expm1(C2 / (lambda * temperature)));
 }
 export function blackbodySpd(temperature: number, normalizeAt = 560): Spectrum {
   const reference = planck(normalizeAt, temperature);
   return WAVELENGTHS.map((w) => planck(w, temperature) / reference);
 }
-export const blackbodyXy = (temperature: number) =>
-  xyzToXy(emissionToXYZ(blackbodySpd(temperature)));
+// The plotted SPD has a shorter wavelength span. CCT becomes especially
+// sensitive to the blue tail at high temperatures, so integrate the complete
+// observer here. Only the thermal denominator changes during the search.
+const planckWeights = spectral.observer1931.xyz.map(([x, y, z], i) => {
+  const nm = spectral.observer1931.start + spectral.observer1931.step * i;
+  const scale = (560 / nm) ** 5;
+  return [C2 / (nm * 1e-9), x * scale, y * scale, z * scale];
+});
+export function blackbodyXy(temperature: number): [number, number] {
+  let X = 0,
+    Y = 0,
+    Z = 0;
+  for (const [thermal, x, y, z] of planckWeights) {
+    const weight = 1 / Math.expm1(thermal / temperature);
+    X += x * weight;
+    Y += y * weight;
+    Z += z * weight;
+  }
+  return xyzToXy([X, Y, Z]);
+}
 /** CIE daylight locus, 4000 K – 25000 K. */
 export function daylightXy(temperature: number): [number, number] {
   const t = temperature;
@@ -96,6 +114,7 @@ export const spectralLocus = (
 // Planckian locus in CIE 1960 uv, tabulated by mired (10–1000 MK⁻¹, 1000–100000 K).
 let planckTable: [number, number][] | null = null;
 const planckUv = (mired: number) => xyToUv(blackbodyXy(1e6 / mired));
+const MIRED_STEP = 5;
 /**
  * Correlated colour temperature and Duv: the nearest point of the Planckian
  * locus in CIE 1960 uv, found by a table search and golden-section refinement.
@@ -107,7 +126,9 @@ export function cctDuv(
   xy: [number, number],
 ): { cct: number; duv: number } | null {
   const [u, v] = xyToUv(xy);
-  planckTable ??= Array.from({ length: 991 }, (_, i) => planckUv(10 + i));
+  planckTable ??= Array.from({ length: (1000 - 10) / MIRED_STEP + 1 }, (_, i) =>
+    planckUv(10 + i * MIRED_STEP),
+  );
   const distance = (p: [number, number]) => Math.hypot(u - p[0], v - p[1]);
   let best = 0;
   planckTable.forEach((p, i) => {
@@ -115,8 +136,8 @@ export function cctDuv(
   });
   // Extend endpoint brackets by one sample so an out-of-range minimum
   // cannot masquerade as a valid result at the table boundary.
-  let a = 10 + best - 1,
-    b = 10 + best + 1;
+  let a = 10 + (best - 1) * MIRED_STEP,
+    b = 10 + (best + 1) * MIRED_STEP;
   const ratio = (Math.sqrt(5) - 1) / 2;
   let c = b - ratio * (b - a),
     d = a + ratio * (b - a);

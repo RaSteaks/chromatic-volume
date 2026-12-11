@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import '../src/targets';
 import reference from './reference/figures.json' with { type: 'json' };
 import tm30 from '../src/data/tm30.json' with { type: 'json' };
-import { tm30Vectors } from '../src/figures/spectrum';
+import { fitCameraSensitivity, tm30Vectors } from '../src/figures/spectrum';
 import type { Vec3 } from '../src/model';
 import { simulateBayer } from '../src/science/bayer';
 import { outsideVisibleStimulus } from '../src/science/chromaticity';
@@ -12,6 +12,8 @@ import { D65, xyzToXy } from '../src/science/linear';
 import { codeValue } from '../src/figures/plot';
 import {
   blackbodyXy,
+  CAMERAS,
+  CMF,
   cctDuv,
   daylightXy,
   D65_SPD,
@@ -78,19 +80,62 @@ describe('ZCAM against Colour Science 0.4.4', () => {
   });
 });
 
-it('places all TM-30 vectors on the bin centres with the tabulated radial and tangential shifts', () => {
+it('anchors TM-30 arrows at the mean CES hue and uses bin centres for local shift metrics', () => {
   for (const source of tm30.sources) {
+    expect(source.counts.reduce((a, b) => a + b, 0)).toBe(99);
     tm30Vectors(source).forEach(({ base: [x, y], test }, j) => {
       close(Math.hypot(x, y), 1, 1e-12);
       const degrees = ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
-      close(degrees, 11.25 + j * 22.5, 1e-10);
+      close(degrees, source.referenceHue[j], 1e-10);
       const dx = test[0] - x,
         dy = test[1] - y;
       // Rcs is stored to 0.001 percentage points and Rhs to 0.0001.
-      close(100 * (dx * x + dy * y), source.rcs[j], 0.0006);
-      close(dy * x - dx * y, source.rhs[j], 0.00006);
+      const centre = ((j + 0.5) * Math.PI) / 8;
+      close(
+        100 * (dx * Math.cos(centre) + dy * Math.sin(centre)),
+        source.rcs[j],
+        0.0006,
+      );
+      close(
+        dy * Math.cos(centre) - dx * Math.sin(centre),
+        source.rhs[j],
+        0.00006,
+      );
     });
+    for (const spd of [source.spd, source.referenceSpd]) {
+      const yFlat = CMF.y.reduce((a, b) => a + b, 0);
+      close(emissionToXYZ(spd)[1] / yFlat, 1, 5e-8);
+    }
   }
+  // Independent evaluation of TM-30 §4.5 using HP1's five reference CES in h13.
+  const hp1 = tm30.sources.find((s) => s.id === 'HP1')!;
+  expect(hp1.counts[12]).toBe(5);
+  close(hp1.referenceHue[12], 287.0293973, 1e-6);
+  const arrow = tm30Vectors(hp1)[12];
+  close(arrow.test[0], 0.10957549, 1e-6);
+  close(arrow.test[1], -1.09604271, 1e-6);
+});
+
+it('fits only measured camera samples and uses the same wavelengths for comparisons', () => {
+  const sigma = CAMERAS['Sigma SDMerill (NPL)'];
+  expect(sigma.step).toBe(10);
+  expect(Math.min(...sigma.r)).toBeGreaterThan(0);
+  const fit = fitCameraSensitivity(sigma, false);
+  expect(fit.fitted.map((p) => p.nm)).toEqual(
+    Array.from({ length: 29 }, (_, i) => 400 + i * 10),
+  );
+  // Independent NumPy least-squares solution on the unrounded NPL measurements.
+  close(fit.residual, 0.3614248058614, 5e-7);
+  for (const camera of Object.values(CAMERAS)) {
+    expect(fitCameraSensitivity(camera, true).fitted.map((p) => p.nm)).toEqual(
+      fit.fitted.map((p) => p.nm),
+    );
+  }
+  close(
+    fitCameraSensitivity(CAMERAS['Nikon 5100 (NPL)'], true).residual,
+    0.2969104,
+    1e-6,
+  );
 });
 
 it('maps the zero and full reflectors to black and the adopted display white', () => {
@@ -255,7 +300,7 @@ describe('spectral colorimetry', () => {
 });
 
 describe('ACES 2.0 Output Transform against OpenColorIO 2.6', () => {
-  // OCIO evaluates in float32; the port runs the reference CTL in float64.
+  // Compare the double-precision display transform to OCIO's float32 output.
   const srgb = (linear: Vec3) =>
     linear.map((v) => encodeTransfer(v, 'srgb')) as Vec3;
   const expectCode = (input: Vec3, expected: number[]) =>
@@ -279,6 +324,10 @@ describe('ACES 2.0 Output Transform against OpenColorIO 2.6', () => {
     });
     for (const { input, srgb: expected } of aces2Reference.extremes)
       expectCode(input as Vec3, expected);
+  });
+  it('matches continuous exposures between lattice nodes, including the bright yellow corner', () => {
+    for (const entry of aces2Reference.offGrid.cases)
+      expectCode(entry.input as Vec3, entry.srgb);
   });
   it('maps scene grey to 10 cd/m² and reaches 100 cd/m² at r_hit = 128', () => {
     // Neutral input stays neutral through the JMh round trip.
@@ -448,15 +497,24 @@ describe('figure captions quote generated numbers', () => {
 });
 
 describe('CCT and Duv against Colour Science 0.4.4 (Ohno 2013)', () => {
-  it('matches the reference within the 5 nm / 380–780 nm observer tolerance', () => {
+  it('matches the independent Ohno calculation with the complete 1 nm observer', () => {
     reference.cct.xy.forEach((xy, i) => {
       const result = cctDuv(xy as [number, number]);
       expect(result).not.toBeNull();
       const { cct, duv } = result!;
-      expect(
-        Math.abs(cct - reference.cct.cct[i]) / reference.cct.cct[i],
-      ).toBeLessThan(2e-3);
-      close(duv, reference.cct.duv[i], 2e-4);
+      close(cct, reference.cct.cct[i], 0.1);
+      close(duv, reference.cct.duv[i], 1e-6);
+    });
+  });
+  it('classifies independent full-observer blackbodies at both temperature limits', () => {
+    reference.blackbody.temperatures.forEach((t, i) => {
+      const result = cctDuv(reference.blackbody.xy[i] as [number, number]);
+      if (t < 1000 || t > 100000) {
+        expect(result).toBeNull();
+        return;
+      }
+      close(result!.cct, t, 0.001);
+      close(result!.duv, 0, 1e-9);
     });
   });
   it('returns the input temperature for points on the Planckian locus', () => {

@@ -88,6 +88,7 @@ export const stages: Stage[] = [
         name: '工作色域',
         figures: [
           f('chromaticity', 'cie1931', 'CIE 色度图'),
+          f('chromaticity', 'white-adaptation', '白点适配（D65 → D50）'),
           f('volume', 'ap1', 'ACES AP1'),
           f('volume', 'dwg', 'DaVinci Wide Gamut'),
           f('transform', 'rgc', 'ACES Reference Gamut Compression'),

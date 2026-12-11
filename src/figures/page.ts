@@ -43,13 +43,14 @@ export interface Provenance {
   approximation?: string;
   /** Standards and papers. */
   reference?: string;
+  links?: { label: string; href: string }[];
 }
-const provenanceLabels: [keyof Provenance, string][] = [
+const provenanceLabels = [
   ['data', '数据源'],
   ['domain', '计算域'],
   ['approximation', '近似'],
   ['reference', '文献'],
-];
+] as const;
 export interface FigureDef {
   /** Key into the stage catalogue in `src/shell.ts`, which holds the title. */
   id: string;
@@ -147,6 +148,26 @@ export function mountFigures(
           : [],
       ),
     );
+    if (current.provenance.links) {
+      provenance.append(
+        el('dt', {}, '查阅原文'),
+        el(
+          'dd',
+          { class: 'figure-source-links' },
+          ...current.provenance.links.map((link) =>
+            el(
+              'a',
+              {
+                href: link.href,
+                target: '_blank',
+                rel: 'noopener noreferrer',
+              },
+              link.label,
+            ),
+          ),
+        ),
+      );
+    }
     nav.mark(current.id);
     host.dataset.figure = current.id;
     document.title = `${name} · ${stageOf(stage).name} · Chromatic Volume`;

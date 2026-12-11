@@ -1,4 +1,5 @@
 import Color from 'colorjs.io';
+import agxReference from '../data/agx-reference.json' with { type: 'json' };
 import { el } from '../dom';
 import { defaultState, type Vec3 } from '../model';
 import { gamutCompress } from '../science/gamut-compress';
@@ -37,6 +38,7 @@ const encode = (rgb: Vec3) => rgb.map(oetf) as Vec3;
 interface Swatch {
   label: string;
   u: Vec3;
+  blenderSrgb?: Vec3;
 }
 interface LatticeSpec {
   keyframes: LatticeKeyframe[];
@@ -211,20 +213,32 @@ function latticeFigure(spec: LatticeSpec) {
     function track(next: Swatch) {
       tracked = next;
       follow = createLattice(spec.keyframes, [next.u]);
+      // A clicked lattice node and its preset represent the same input.
+      const reference =
+        next.blenderSrgb ??
+        spec.swatches.find(
+          (s) => s.blenderSrgb && s.u.every((v, i) => v === next.u[i]),
+        )?.blenderSrgb;
       picks.forEach((item, i) =>
         item.setAttribute('aria-pressed', String(spec.swatches[i] === next)),
       );
       trackInfo.replaceChildren(
         el('strong', {}, `跟踪：${next.label}`),
         readoutTable(
-          ['', ...spec.keyframes.map((keyframe) => keyframe.short)],
+          [
+            '',
+            ...spec.keyframes.map((keyframe) => keyframe.short),
+            ...(reference ? [`Blender ${agxReference.blender}`] : []),
+          ],
           [
             ...[0, 1, 2].map((axis) => [
               'RGB'[axis],
-              ...spec.keyframes.map(
-                (keyframe) =>
-                  (keyframe.format ?? fixed)(keyframe.position(next.u))[axis],
-              ),
+              ...spec.keyframes.map((keyframe) => {
+                const p = keyframe.position(next.u);
+                if (!keyframe.format && reference) return p[axis].toFixed(5);
+                return (keyframe.format ?? fixed)(p)[axis];
+              }),
+              ...(reference ? [reference[axis].toFixed(5)] : []),
             ]),
             [
               '色样',
@@ -234,6 +248,14 @@ function latticeFigure(spec: LatticeSpec) {
                   style: `background:${css(keyframe.color(next.u))}`,
                 }),
               ),
+              ...(reference
+                ? [
+                    el('i', {
+                      class: 'track-chip',
+                      style: `background:${css(reference)}`,
+                    }),
+                  ]
+                : []),
             ],
           ],
         ),
@@ -275,6 +297,10 @@ function latticeFigure(spec: LatticeSpec) {
 
 // Tone mapping: the input lattice spans ±6.5 stops around 18 % grey per channel.
 const EV = 6.5;
+const evDigits = new Intl.NumberFormat('en', {
+  minimumFractionDigits: 1,
+  maximumFractionDigits: 3,
+});
 const sceneLinear = (u: Vec3) =>
   u.map((v) => 0.18 * 2 ** (-EV + 2 * EV * v)) as Vec3;
 const toneSwatches = [
@@ -284,7 +310,11 @@ const toneSwatches = [
   { label: '高亮蓝', u: [0.5, 0.5, 0.95] as Vec3 },
   { label: '极亮青', u: [0.6, 1, 1] as Vec3 },
 ];
-function toneFigure(name: string, map: (linear: Vec3) => Vec3): LatticeSpec {
+function toneFigure(
+  name: string,
+  map: (linear: Vec3) => Vec3,
+  swatches: Swatch[] = toneSwatches,
+): LatticeSpec {
   const output = (u: Vec3) => encode(map(sceneLinear(u)));
   return {
     keyframes: [
@@ -294,7 +324,7 @@ function toneFigure(name: string, map: (linear: Vec3) => Vec3): LatticeSpec {
         format: (u) =>
           u.map((v) => {
             const ev = -EV + 2 * EV * v;
-            return `${ev >= 0 ? '+' : '−'}${Math.abs(ev).toFixed(1)} EV`;
+            return `${ev >= 0 ? '+' : '−'}${evDigits.format(Math.abs(ev))} EV`;
           }),
         axes: ['R EV', 'G EV', 'B EV'],
         position: (u) => u,
@@ -308,7 +338,7 @@ function toneFigure(name: string, map: (linear: Vec3) => Vec3): LatticeSpec {
         color: (u) => output(u).map(clip) as Vec3,
       },
     ],
-    swatches: toneSwatches,
+    swatches,
   };
 }
 const primaries = [
@@ -364,7 +394,15 @@ const rgcSpec: LatticeSpec = {
 
 export const transformLattices = {
   aces: toneFigure('ACES 2.0', aces2),
-  agx: toneFigure('Minimal AgX', agx),
+  agx: toneFigure('Minimal AgX', agx, [
+    { ...toneSwatches[0], blenderSrgb: agxReference.grey as Vec3 },
+    ...toneSwatches.slice(1),
+    {
+      label: '蓝色对照',
+      u: agxReference.blueNode.map((i) => i / (N - 1)) as Vec3,
+      blenderSrgb: agxReference.blue as Vec3,
+    },
+  ]),
   rgc: rgcSpec,
 };
 
@@ -383,9 +421,15 @@ const figures: FigureDef[] = [
       domain:
         '线性 Rec.709 场景值经 Bradford 适配转为 ACES2065-1；输出 Rec.709 D65 线性显示值（1 = 100 cd/m²），裁剪到 0–1 后做 sRGB 分段编码',
       approximation:
-        '双精度移植，色相表 360 项；仅 Rec.709 D65、100 cd/m² 预设，不含 D60 白点模拟、其他峰值亮度与逆变换',
+        '双精度计算，360 项色相表。非均匀色相区间内的上包络插值与 OpenColorIO 2.6 对齐。已验证 Rec.709 D65、100 cd/m² 前向预设。',
       reference:
         'AMPAS / ASWF, ACES 2.0 Output Transform；Hellwig 2022 CAM（ACES 简化版）',
+      links: [
+        {
+          label: 'OpenColorIO 2.6 · 色域压缩实现',
+          href: 'https://github.com/AcademySoftwareFoundation/OpenColorIO/blob/v2.6.0/src/OpenColorIO/ops/fixedfunction/ACES2/Transform.cpp#L1082',
+        },
+      ],
     },
     mount: latticeFigure(transformLattices.aces),
   },
@@ -397,14 +441,21 @@ const figures: FigureDef[] = [
       '每个点是一个场景颜色，9×9×9 个，在每通道 ±6.5 EV 内均匀取样。输出状态把每个点画在它经 Minimal AgX 后的显示 R′G′B′ 坐标上，点色即输出颜色；虚线框是坐标 0–1 的范围。白色连线标出被跟踪颜色从输入到输出的位移。',
     grade: 'approximate',
     highlight:
-      '在 CG 与实拍合成的显示流程中，高光外观取决于所用显示变换。此处 Minimal AgX 通过 inset、log₂ 曲线和 outset 改变通道关系，高曝光趋向近白色。与「ACES 2.0 输出变换」对照去饱和路径和色相走向；这组测试色不能替代完整镜头的外观评估。',
+      '先看中灰，再选「蓝色对照」。同一个蓝色样本经 Minimal AgX 后红通道为 0.22238，Blender 4.3.0 AgX 给出 0.01124。两列使用相同的线性 Rec.709 输入和 sRGB 输出，可以逐通道比较近似的幅度。',
     provenance: {
       data: 'Benjamin Wrensch，Minimal AgX implementation, 2023',
       domain:
         '线性 Rec.709 输入；多项式输出按 gamma 2.2 解码为线性显示值，再统一 sRGB 编码',
       approximation:
-        '默认对比度的六次多项式近似，不含可选 look；未量化与 Blender 完整 AgX／OCIO 输出的差异',
-      reference: 'Troy Sobotka, AgX',
+        '默认对比度六次多项式。Blender 对照取 4.3.0 官方 OCIO 配置、sRGB 显示、AgX 视图、曝光 0、无附加 Look。9³ 晶格最大 sRGB 通道差为 0.21114。',
+      reference:
+        'Wrensch, Minimal AgX；Blender 4.3.0 colormanagement/config.ocio',
+      links: [
+        {
+          label: 'Blender 4.3.0 · 官方 AgX 配置与 LUT',
+          href: 'https://github.com/blender/blender/tree/v4.3.0/release/datafiles/colormanagement',
+        },
+      ],
     },
     mount: latticeFigure(transformLattices.agx),
   },

@@ -17,6 +17,7 @@ import {
 } from '../science/spectral';
 import '../targets';
 import type { FigureContext, FigureDef, FigureGroup } from './page';
+import { whiteAdaptation } from './white-adaptation';
 import {
   axes,
   chromaticityColor,
@@ -32,6 +33,7 @@ import {
   probe,
   readoutTable,
   segmented,
+  select,
   step,
   stepNote,
   ticks,
@@ -246,7 +248,7 @@ const gamutPrimaries = gamuts.map((g) => ({ ...g, xy: primaries(g.id) }));
 let planckian: XY[] | null = null;
 const planckianLocus = () =>
   (planckian ??= Array.from({ length: 120 }, (_, i) =>
-    blackbodyXy(1000 * 25 ** (i / 119)),
+    blackbodyXy(1000 * 100 ** (i / 119)),
   ));
 const daylight = Array.from({ length: 60 }, (_, i) =>
   daylightXy(4000 + (21000 * i) / 59),
@@ -270,6 +272,13 @@ function horseshoe({ host, controls, readout }: FigureContext) {
   let plane: Plane = 'uv';
   let showTen = false;
   let point: XY | null = null;
+  const references: { id: string; name: string; xy: XY | null }[] = [
+    { id: 'free', name: '自由取点', xy: null },
+    { id: 'd65', name: 'D65 白点', xy: [0.3127, 0.329] },
+    { id: 'planck6504', name: '6504 K 黑体', xy: blackbodyXy(6504) },
+    { id: 'planck99000', name: '99000 K 黑体', xy: blackbodyXy(99000) },
+  ];
+  let reference = references[0];
   const gamutInfo = el('div', { class: 'readout-list' });
   const probeInfo = el('div', { class: 'readout-list' });
   readout.append(probeInfo, gamutInfo);
@@ -284,7 +293,7 @@ function horseshoe({ host, controls, readout }: FigureContext) {
         ],
         [
           [0.24, 0.56],
-          [0.24, 0.46],
+          [0.23, 0.46],
         ],
       ],
       uv: [
@@ -294,7 +303,7 @@ function horseshoe({ host, controls, readout }: FigureContext) {
         ],
         [
           [0.16, 0.34],
-          [0.4, 0.56],
+          [0.38, 0.56],
         ],
       ],
     };
@@ -439,9 +448,10 @@ function horseshoe({ host, controls, readout }: FigureContext) {
       if (!result) rows.push('CCT 超出计算范围（1000–100000 K）');
       else {
         const { cct, duv } = result;
+        const signedDuv = (Math.abs(duv) < 0.00005 ? 0 : duv).toFixed(4);
         rows.push(
           Math.abs(duv) <= 0.05
-            ? `CCT ${Math.round(cct)} K  Duv ${duv >= 0 ? '+' : ''}${duv.toFixed(4)}`
+            ? `CCT ${Math.round(cct)} K  Duv ${signedDuv.startsWith('-') ? '' : '+'}${signedDuv}`
             : 'CCT 未定义（|Duv| > 0.05）',
         );
       }
@@ -453,7 +463,7 @@ function horseshoe({ host, controls, readout }: FigureContext) {
       );
     } else rows.push('光谱轨迹外：非物理刺激');
     probeInfo.replaceChildren(
-      el('strong', {}, '读数'),
+      el('strong', {}, reference.xy ? reference.name : '读数'),
       ...rows.map((text) => el('span', {}, text)),
     );
   };
@@ -491,6 +501,7 @@ function horseshoe({ host, controls, readout }: FigureContext) {
     plot.redraw();
   };
   const stopProbe = probe(plot.canvas, (p) => {
+    if (reference.xy) return;
     if (!p) point = null;
     else {
       // Use the current settings, not the last painted frame, so a probe
@@ -566,8 +577,14 @@ function horseshoe({ host, controls, readout }: FigureContext) {
       }),
     ),
     step(
-      '读数',
-      stepNote('指向画布读取坐标 · 方向键微调', '轻点色度图读取该位置的坐标'),
+      '',
+      select('读数位置', references, reference.id, (id) => {
+        reference = references.find((r) => r.id === id)!;
+        point = reference.xy;
+        updateProbe();
+        plot.redraw();
+      }),
+      stepNote('自由取点时可指向画布或用方向键微调', '自由取点时轻点色度图'),
     ),
   );
   update();
@@ -932,16 +949,23 @@ const figures: FigureDef[] = [
       '弧边是单色光的光谱轨迹，闭合两端的直边是紫线，表示两端光的混合。三角形连接所选基色。黑白双线为普朗克轨迹，蓝色虚线为日光轨迹，短线为等色温线。',
     grade: 'reference',
     highlight:
-      '准备监看或交付时，可在这里对照摄影机、工作与显示色域的色度边界，并放大白点附近观察 CCT 与 Duv。三角形不包含亮度、传递函数或观看条件；其中的 Display P3 也不能直接当作完整的影院放映条件。Duv 始终按 CIE 1960 uv 计算。',
+      '在「读数位置」切换 D65 白点与 6504 K 黑体。两者的相关色温都约为 6504 K，D65 的 Duv 约为 +0.0032，黑体位于普朗克轨迹上。色域三角形描述基色的色度边界，显示亮度和传递函数需另行指定。',
     provenance: {
       data: 'CIE 1931 2° 与 CIE 1964 10° 标准观察者（Colour Science 0.4.4）；色域基色取自各空间的 RGB→XYZ 矩阵',
       domain:
-        '2° 色度边界取 360–830 nm、1 nm 网格，含紫线。xy 距边界约 0.00071 以内标为近边界，对应基色坐标保留三位小数的舍入量。10° 叠加和 CCT 积分采用 380–780 nm、5 nm 网格，CCT 与 Duv 在 CIE 1960 uv 中计算。',
+        '2° 边界、普朗克轨迹和 CCT 积分采用 360–830 nm、1 nm 观察者。CCT 与 Duv 取 CIE 1960 uv 最近点。D65 参考点取 xy (0.3127, 0.3290)。10° 叠加采用 380–780 nm、5 nm 网格。xy 距边界约 0.00071 以内按三位小数基色的舍入量标为近边界。',
       approximation: `底色在 ${displayName} 中裁剪负线性通道、将最大通道归一为 1，再混入暗底。10° 轨迹供叠加对照，基色与 CCT 使用 2°。`,
       reference: 'CIE 15:2018；Ohno, LEUKOS 10(1), 2014',
+      links: [
+        {
+          label: 'CIE 1931 2° · 1 nm 原始数据',
+          href: 'https://cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer',
+        },
+      ],
     },
     mount: horseshoe,
   },
+  whiteAdaptation,
   {
     id: 'macadam',
     conditions: 'MacAdam 1942 · 观察者 PGN · 25 个椭圆 ×10 · xy ↔ u′v′',

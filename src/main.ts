@@ -1,10 +1,12 @@
 import {
   canvasSettings,
   cssColor,
+  displayChannels,
   displayGamut,
   displayName,
   displayOverride,
   inDisplay,
+  toDisplay,
 } from './display';
 import { cameraPresets } from './camera-transfers';
 import {
@@ -705,6 +707,16 @@ function updateSample() {
         ),
       ),
     );
+  const displayReadout =
+    document.querySelector<HTMLElement>('#display-encoding');
+  if (displayReadout) {
+    const rgb = outputColors[selectedPoint];
+    displayReadout.hidden =
+      !rgb || !rgb.every(Number.isFinite) || inDisplay(rgb, displayGamut, 1e-7);
+    displayReadout.textContent = displayReadout.hidden
+      ? ''
+      : `输出色样 · ${displayName} 裁剪前 ${toDisplay(rgb).map(format).join(' / ')} → 8-bit ${displayChannels(rgb).join(' / ')}`;
+  }
   const coordinateGrid = document.querySelector('#coordinate-values');
   if (coordinateGrid)
     coordinateGrid.replaceChildren(
@@ -911,6 +923,7 @@ function sampleInspector() {
         })
       : null,
     el('div', { id: 'sample-swatches', class: 'sample-swatches' }),
+    el('p', { id: 'display-encoding', class: 'inspector-hint', hidden: true }),
   );
 }
 function interpolationControls() {
@@ -1023,7 +1036,7 @@ function encodingControls(key: 'lutInput' | 'lutOutput', label: string) {
           el(
             'p',
             { class: 'inspector-hint' },
-            'BT.1886 显示响应；黑位为 0 时等价于 Gamma 2.4。',
+            '黑位为 0 时，BT.1886 对非负通道等价于 Gamma 2.4，对负通道取零。本工具的纯 Gamma 保留符号。',
           ),
         )
       : null,

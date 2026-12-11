@@ -897,6 +897,14 @@ main {
   margin: 0;
   color: #cbcbcb;
 }
+.figure-source-links {
+  display: grid;
+  gap: 0.35em;
+}
+.figure-source-links a {
+  color: var(--accent);
+  text-underline-offset: 0.18em;
+}
 .inspector-hint {
   margin: 12px 0;
   font-size: var(--text-label);

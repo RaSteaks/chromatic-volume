@@ -10,7 +10,7 @@
 - XYZ / 线性 RGB：各轴使用同样的数值比例与平移。
 - 共同绘图空间的两侧复用相同轴定义、数值端点、正交相机与缩放，不分别适配点云大小。
 - 原生视图与自动预览也使用模型对应的数值轴；圆柱模型的水平轴标注为笛卡尔分量，ACEScc 标尺为 −0.36 至 0.56。
-- HSL / HSV 圆柱按 S%/200 绘制半径，L% 或 V% 从 0 到 100 对应高度差 1。六棱锥按色度 C = max − min 缩放六边形，中心到顶点为 C/2，L 或 V 的总高度为 1。这两种参数图均采用固定比例。
+- HSL / HSV 圆柱按 S%/200 绘制半径，六棱锥按 C = max − min 缩放，中心到顶点为 C/2。对 sRGB 单位立方体，两图高度均为 1。Display P3 纯红转 HSL 时 S = 152.3457%、半径为 0.76173，转 HSV 时 V = 109.3066%。输出色样越过显示边界时，工作台列出裁剪前的显示编码与实际 8-bit RGB。
 - 即使使用等单位坐标，屏幕投影距离也不是三维距离。XYZ 的欧氏距离也不表示感知色差。工作台以相对 XYZ 的往返误差检测颜色损失。同色异谱图另行计算两条反射光谱在所选光源下经白点适配后的 CIEDE2000 色差。
 
 「严格等比例」关闭后保留之前的示意轴比例。球面着色也可单独启用，但它添加了高光与阴影。输入／输出独立色样始终使用纯色填充；LUT 与处理阶段的输出色样对应当前混合强度，不受「保留输入色」影响。标准转换的目标色样始终对应目标坐标实际解码的颜色；映射进度只改变图形位置。超出当前显示范围（sRGB，或支持时为 Display P3）会标记并裁剪，仅影响显示，不改变转换坐标。
@@ -33,6 +33,8 @@ Jzazbz 与 ZCAM 工作台对负 XYZ、可见色度凸包外的刺激或负锥体
 
 ## 视觉与色度实验
 
+- **白点适配**采用 CSS 的 D65 和 D50 白点，将同一组 D65 XYZ 直接作为 D50 数值解读，或用 Bradford 求 D50 对应色。两个结果在同一 D50 CIELAB 中计算 ΔE₀₀，并按各自的白点转为同屏色样。18% 线性中灰在正确适配下保持中性，两种解读相差 ΔE₀₀ 8.903。物体换光后的反射光谱另见同色异谱图。[W3C CSS Color 4 转换公式](https://www.w3.org/TR/css-color-4/#color-conversion-code)
+- **PQ 参考灰**采用 BT.2408-7 表 1 的标称制作条件。18% 反射灰卡对应约 26 cd/m²，ST 2084 编码后为 10-bit Full 389、Legal 397。取 203 cd/m² 显示白的 18% 则是 36.54 cd/m²，分别为 420、424。曲线保留显示光横轴，方点标记灰卡，汇总表随码值范围切换。[ITU-R BT.2408-7 表 1](https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-7-2023-PDF-E.pdf#page=8)
 - **双光源加色混合**对 460 nm 与 610 nm 取 CIE 1931 2° 配色函数，对标准光源 A 与 D65 在项目的 380–780 nm、5 nm 网格上积分。两端各归一到相对 Y = 0.20。第二光源贡献总亮度的比例为 t 时，先求 (1 − t) XYZ₁ + t XYZ₂，再求 xy。图中的圆点每隔 10% 亮度配比取样。色样经过显示色域裁剪，xy 与 Y 读数保留原始结果。[CIE 1931 2° 配色函数](https://www.cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer)
 - **色适应与负后像**使用相对 Y 约为 0.305 的暖橙、青蓝或中性灰色盘。连续注视 20 秒后切换到 sRGB 灰码 150，中央十字保持原位。观察阶段始终呈现中性灰，体验到的色偏来自观察者。切到后台或将十字滚出视野会中断本轮，再次开始时重新计时。[Alzeer 等的后像研究](https://doi.org/10.3758/s13414-022-02570-8)
 - **同时明度对比**固定左块灰码为 128，右块由观察者调节。切到统一背景会保留双方的中心灰码，方便比较刚刚作出的等亮匹配。相对 Y 读数按 sRGB 传递函数解码。[Sinha 等的同时亮度对比研究](https://web.mit.edu/sinhalab/Papers/Brightness_VR2020.pdf)
@@ -54,7 +56,7 @@ sRGB 在精确值 0.04045 处采用 CSS 的线性分支。Colour 0.4.4 使用非
 
 注册的 ACEScc 空间使用项目的共享传递函数，修正 Color.js 0.7.1 在 `2⁻¹⁶` 处提前切换编码分支的问题；矩阵、AP1 基色和白点仍由 Color.js 管理。依据：[ACEScc 编码规范](https://docs.acescentral.com/encodings/acescc/#encoding-function)。
 
-原生曲线依据：[W3C CSS Color 4 转换定义](https://www.w3.org/TR/css-color-4/#color-conversion-code)、[BT.709](https://www.itu.int/rec/R-REC-BT.709/en)、[BT.1886](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.1886-0-201103-I!!PDF-E.pdf)。BT.1886 按每端白位归一化到相对 Y=1，不能用来比较不同绝对显示亮度。
+原生曲线依据：[W3C CSS Color 4 转换定义](https://www.w3.org/TR/css-color-4/#color-conversion-code)、[BT.709](https://www.itu.int/rec/R-REC-BT.709/en)、[BT.1886](https://www.itu.int/dms_pubrec/itu-r/rec/bt/R-REC-BT.1886-0-201103-I!!PDF-E.pdf)。BT.1886 按每端白位归一化到相对 Y=1。黑位为零时，非负通道与 Gamma 2.4 相同。负通道按非负光输出处理，项目的纯幂 Gamma 则保留符号。
 
 ## 摄影机色域与 Log 预设
 
@@ -132,42 +134,42 @@ XYZ 误差主要来自不同文献中 ProPhoto 基色和摄影机矩阵的舍入
 
 `npm run generate:figure-data`（需要与上文相同的 `REFERENCE_PYTHON` 环境）运行 `scripts/generate-figure-data.py`，从 Colour Science 0.4.4 导出：
 
-- `src/data/spectral.json`：CIE 1931 2° 与 CIE 1964 10° 配色函数、Wright & Guild 1931 RGB 配色函数、D65 与 A 光源、相机光谱灵敏度（均为 380–780 nm、5 nm）：NPL 测量的 Nikon 5100 / Sigma SD Merrill（Sigma 只有 400–680 nm），以及 AMPAS rawtoaces-data（commit `e9b8503`，Apache-2.0）中的 ARRI D21 与 Sony α7S III，原始文件与许可证放在 `scripts/data/rawtoaces-data/`。
+- `src/data/spectral.json` 包含 360–830 nm、1 nm 的 CIE 1931 2° 观察者，以及供光谱图使用的 380–780 nm、5 nm 观察者和 A、D65 光源。CIE RGB 曲线来自 Wright 和 Guild 实验经换基后的标准函数。相机拟合保留原始网格。Sigma SD Merrill 有 29 个实测点（400–680 nm、10 nm），其余三台各有 81 点（380–780 nm、5 nm）。「四机共同网格」仅取四台均测得的 29 个波长。Sigma 合计相对 RMS 为 36.14%。ARRI D21 与 Sony α7S III 原表取自 rawtoaces-data 提交 `e9b8503`，随附于 `scripts/data/rawtoaces-data/`。[CIE 原表](https://cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer) · [NPL 相机数据](https://github.com/colour-science/colour/blob/v0.4.4/colour/characterisation/datasets/cameras/dslr/sensitivities.py) · [CIE RGB 历史依据](https://doi.org/10.1002/col.20020)
 - `src/data/gamuts.json`：Pointer（1980）色域（SC 光源下的 LCh，以及经 Bradford 适配到 D65 的 XYZ）、MacAdam（1942）椭圆（计算值列），以及 CIE 1931 2° 原始观察者 360–830 nm、1 nm 的 xy 轨迹。
-- `src/data/tm30.json`：用 99 条 CES 光谱算出的 TM-30-18 色相区间平均值、Rf、Rg、CCT、Duv。色矢量从 16 个区间的中心方向出发，归一化位移的径向和切向分量分别对应 Rcs,hj（百分数除以 100）和 Rhs,hj。网页只绘图，不在浏览器里重算 CAM02-UCS。
+- `src/data/tm30.json` 保存按 TM-30-18 从 99 条 CES 计算出的参考均值、被测均值、各分区样本数及其参考色相角平均值。§4.5 式 58–59 用后者定位矢量起点。HP1 的 h13 有 5 个样本，起点在 287.0294°。Rcs 与 Rhs 则使用该区标称中线 281.25° 分解位移。光谱视图使用同次 TM-30 计算的参考光谱，将被测与参考 SPD 按 5 nm 网格的 2° ȳ 加权到相同亮度。该归一化仅用于展示。[TM-30 §4.5–4.7](https://www.lightingservicesinc.com/sites/default/files/2023-04/ies_technical_memorandum_tm-30-20-e1_0.pdf#page=26)
 - `tests/reference/figures.json`：供 `tests/figures-science.test.ts` 比对的独立参考值。
-- `tests/reference/aces2.json`：由 `scripts/generate-aces2-reference.py` 调用 OpenColorIO 2.6.0 的内置变换生成（独立的 C++ 实现）：线性 Rec.709 经 Bradford 内置变换进入 ACES2065-1，再经 `ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709_2.0` 与 `DISPLAY - CIE-XYZ-D65_to_sRGB` 得到 sRGB 码值；覆盖 9³ 色调映射晶格、−10 至 +8 档中性灰阶与 12 个极值色。
+- `tests/reference/aces2.json`：由 `scripts/generate-aces2-reference.py` 调用 OpenColorIO 2.6.0 的内置变换生成（独立的 C++ 实现）：线性 Rec.709 经 Bradford 内置变换进入 ACES2065-1，再经 `ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709_2.0` 与 `DISPLAY - CIE-XYZ-D65_to_sRGB` 得到 sRGB 码值；覆盖 9³ 色调映射晶格、−10 至 +8 档中性灰阶、12 个极值色及 2,048 个非晶格样本。
 
 已核对（`tests/figures-science.test.ts`）：
 
-| 项目                                                     | 参考                                           |                        容差 |
-| -------------------------------------------------------- | ---------------------------------------------- | --------------------------: |
-| ZCAM J、C、h（白 203 cd/m²，L_A = Y_b = 40.6，普通环境） | `XYZ_to_ZCAM`                                  |                      1×10⁻⁶ |
-| ZCAM 逆变换往返                                          | —                                              |                      1×10⁻⁷ |
-| IPT、HPE LMS                                             | `XYZ_to_IPT`                                   |                     1×10⁻¹² |
-| Color.js Jzazbz（白 203 cd/m²）                          | `XYZ_to_Jzazbz`                                |                      1×10⁻⁶ |
-| DaVinci Wide Gamut 矩阵、DaVinci Intermediate            | `RGB_COLOURSPACES`、`oetf_DaVinciIntermediate` |                     1×10⁻¹⁰ |
-| PQ、HLG、LogC4、S-Log3                                   | `eotf_inverse_ST2084` 等                       |                      1×10⁻⁹ |
-| 普朗克轨迹（c₂ = 1.4388×10⁻²）、日光轨迹                 | `sd_blackbody`、`CCT_to_xy_CIE_D`              |                      1×10⁻⁹ |
-| 最优色（等能白下的矩形反射率）                           | `sd_to_XYZ`                                    |                      1×10⁻⁹ |
-| CCT、Duv（7 个色度点，Duv 绝对值至 0.01）                | `uv_to_CCT_Ohno2013`                           | CCT 相对 2×10⁻³，Duv 2×10⁻⁴ |
-| 10-bit / 8-bit Full 与 Legal range 码值                  | ITU-R BT.709、BT.2100 定义                     |                        精确 |
+| 项目                                                     | 参考                                           |                       容差 |
+| -------------------------------------------------------- | ---------------------------------------------- | -------------------------: |
+| ZCAM J、C、h（白 203 cd/m²，L_A = Y_b = 40.6，普通环境） | `XYZ_to_ZCAM`                                  |                     1×10⁻⁶ |
+| ZCAM 逆变换往返                                          | —                                              |                     1×10⁻⁷ |
+| IPT、HPE LMS                                             | `XYZ_to_IPT`                                   |                    1×10⁻¹² |
+| Color.js Jzazbz（白 203 cd/m²）                          | `XYZ_to_Jzazbz`                                |                     1×10⁻⁶ |
+| DaVinci Wide Gamut 矩阵、DaVinci Intermediate            | `RGB_COLOURSPACES`、`oetf_DaVinciIntermediate` |                    1×10⁻¹⁰ |
+| PQ、HLG、LogC4、S-Log3                                   | `eotf_inverse_ST2084` 等                       |                     1×10⁻⁹ |
+| 普朗克轨迹（c₂ = 1.4388×10⁻²）、日光轨迹                 | `sd_blackbody`、`CCT_to_xy_CIE_D`              |                     1×10⁻⁹ |
+| 最优色（等能白下的矩形反射率）                           | `sd_to_XYZ`                                    |                     1×10⁻⁹ |
+| CCT、Duv（7 个色度点，Duv 绝对值至 0.01）                | `uv_to_CCT_Ohno2013`                           | CCT 绝对 0.1 K，Duv 1×10⁻⁶ |
+| 10-bit / 8-bit Full 与 Legal range 码值                  | ITU-R BT.709、BT.2100 定义                     |                       精确 |
 
-ACES 2.0 输出变换另与 OpenColorIO 2.6.0 比对（`tests/reference/aces2.json`，814 个输入）：sRGB 码值容差 2×10⁻⁵，实测最大差 1.4×10⁻⁵。OCIO 以 float32 计算，网页按参考 CTL 以 float64 计算，差异来自精度与色相表搜索的舍入。
+ACES 2.0 在 814 个原参考输入外增加了 2,048 个连续曝光样本（NumPy 种子 20261211，各通道相对 0.18 在 ±6.5 EV 内均匀取档）。2,862 个输入均以 2×10⁻⁵ 为 sRGB 最大通道绝对误差容差，实测最大差约 1.65×10⁻⁵。色域角点使表项间距偏离 1°。上包络指数按 OCIO 2.6 使用 `(h − h₀)/(h₁ − h₀)` 加权，相关 CTL 版本使用角度差。高亮黄色 (14.7590168, 14.4991552, 0.0714939) 的跨引擎误差由 1.14×10⁻⁴ 降至 5.59×10⁻⁷。[OpenColorIO 2.6 源码](https://github.com/AcademySoftwareFoundation/OpenColorIO/blob/v2.6.0/src/OpenColorIO/ops/fixedfunction/ACES2/Transform.cpp#L1082)
 
 下列部分在仓库常规测试中采用性质检查：AgX 多项式近似（中性灰阶输出在 0–1 内，红通道在 +6.500 至 +6.501 EV 的高光截点附近有小于 4×10⁻⁷ 的 sRGB 编码回落）、ACES RGC（阈值内不变、极限映射到边界）、同色异谱样本（D65 下 XYZ 相等、A 下不同）。宽色域图例中超出最优色边界的采样比例（AP1 254/729、DWG 428/729、AWG4 376/729、S-Gamut3 374/729）由同一生成脚本用 Colour 的 `XYZ_outer_surface` 凸包检查得到，记录在 `tests/reference/figures.json` 的 `outsideOptimal`，并由单元测试与图例文字逐项核对。
 
 最优色体积在等能光源 E 下取反射率 0–1，完美漫反射体 Y=1。凸包统计与绘图使用同一 5 nm 网格的积分白（XYZ 约为 1.00000924、1、1.00000994）做 Bradford 适配。越界判定取点到凸包各面的最大有符号距离，容差为相对 XYZ 的 10⁻⁹；黑、白两端都在壳面上。适配后的 E 色体积不是重新用 D65 光谱积分的结果。边界外比例不是虚色比例，也不是摄影机色域中不可见颜色的比例：真实的发光色也可能在该反射色体积之外。白色线圈用 5 nm 网格的矩形带通或带阻反射率近似 E 下 L* 10–90 的切片，不构成包含黑白端点的完整外壳。
 
-AgX 的多项式与 outset 输出处于 Gamma 2.2 编码域，先以 2.2 次幂解码成线性 Rec.709 显示值。AgX 与 ACES 2.0 共用「线性显示值 → sRGB 分段编码」的显示路径，曲线、晶格和色样均遵循这一约定；Gamma 2.2 不能直接当作 sRGB 分段编码。固定暗部与中灰值用于编码域回归检查，不宣称它们是完整 AgX 的独立参考验证。
+Minimal AgX 的多项式与 outset 输出按 2.2 次幂解码成线性 Rec.709 显示值，再与 ACES 2.0 共用 sRGB 分段编码。在 Blender 4.3.0 的官方 sRGB 显示、AgX 视图、曝光 0、无附加 Look 下，同一 9³ 晶格的最大 sRGB 通道差为 0.21114。「蓝色对照」取节点 (0, 3, 5)，线性输入约为 (0.00198874, 0.05835778, 0.55519590)。表中并列标出两种实现的输出，并给出中灰对照。若要重新生成这两个外部参考样本，运行 `npm run generate:figure-data` 时将 `BLENDER_OCIO_CONFIG` 设为 Blender 4.3.0 的 `colormanagement/config.ocio` 路径。生成器核对该配置和所用 LUT 的哈希，写入 `src/data/agx-reference.json`。[Blender 4.3.0 配置及 LUT](https://github.com/blender/blender/tree/v4.3.0/release/datafiles/colormanagement)
 
-CCT 与 Duv 在网页中直接求 CIE 1960 uv 中普朗克轨迹的最近点（查表 + 黄金分割），定义与 Ohno 2013 相同，但不使用其三角 / 抛物线近似；网页的配色函数为 380–780 nm、5 nm，而 Colour 默认用 360–830 nm、1 nm，所以容差按观察者数据的差异设置，而不是浮点精度。计算范围为 1000–100000 K（含端点）；最近点超出范围时返回空结果，页面显示超出计算范围，不把截断端点作为有效 CCT 或 Duv。图中的 CIE 1976 u′v′ 仅为显示坐标，Duv 距离仍在 uv = (u′, 2v′/3) 中计算。
+CCT 与 Duv 在 CIE 1960 uv 平面求普朗克轨迹最近点。轨迹、黑体读数和等色温线共用完整 360–830 nm、1 nm 的 CIE 1931 2° 观察者。先按倒色温定位区间，再用黄金分割细化。包含 1000 K 和 100000 K 两个端点，超出范围返回空值。独立黑体积分覆盖 999.9、1000、75000、99000、100000、100001 K 等点。CIE 1976 u′v′ 用于显示，Duv 在 uv = (u′, 2v′/3) 中计算。「读数位置」的 D65 取 xy (0.3127, 0.3290)，其 Duv 约 +0.0032；相近色温的 6504 K 黑体在轨迹上。
 
 拜耳图例把程序生成的 sRGB 测试图先解码为线性 RGB，再进行 RGGB 采样和双线性插值，最终编码回 sRGB 显示。误差 ×4 与 PSNR 均比较重建图与原图的 sRGB 编码值，PSNR 的峰值为 1；它们不表示线性曝光误差。回归测试覆盖黑白边缘的线性插值、已测通道保留与边界处的均匀色重建。
 
 ### RGB 变换晶格的坐标与动画
 
-- ACES 2.0 输出变换（`src/science/aces2.ts`）移植 aces-core 参考 CTL（`Lib.Academy.OutputTransform`、`Lib.Academy.Tonescale`，transform ID `v2.0 … a2.v1`），预设为 `Output.Academy.Rec709-D65_100nit_in_Rec709-D65_sRGB-Piecewise`：线性 Rec.709 经 Bradford 适配转为 ACES2065-1，按 AP1 钳制到 `[0, 1024]`，转入 JMh（简化 Hellwig 2022 CAM，L_A = 100，Y_b = 20，dim 环境），色调曲线只作用于 J，色度压缩改 M，色域压缩沿等 h 线向焦点移动，最后以 Rec.709 D65 极限色域输出并裁剪到 0–1。色相表（cusp、reach M、上包络 gamma，各 360 项）在首次调用时生成，约 30 ms。中性灰 0.18 输出约 10 cd/m²，场景值 128（`r_hit`）到达 100 cd/m²，晶格的 ±6.5 EV 范围内没有节点到达显示白；裁剪前 JMh 色相不变，晶格中由最终裁剪造成的色相偏差最大 3.7°。未实现 D60 白点模拟、其他峰值亮度与逆变换。AgX 使用 Minimal AgX 的六次多项式近似；未量化其与 Blender 完整 AgX／OCIO 输出的差异。
+- ACES 2.0 输出变换（`src/science/aces2.ts`）移植 aces-core 参考 CTL（`Lib.Academy.OutputTransform`、`Lib.Academy.Tonescale`，transform ID `v2.0 … a2.v1`），预设为 `Output.Academy.Rec709-D65_100nit_in_Rec709-D65_sRGB-Piecewise`：线性 Rec.709 经 Bradford 适配转为 ACES2065-1，按 AP1 钳制到 `[0, 1024]`，转入 JMh（简化 Hellwig 2022 CAM，L_A = 100，Y_b = 20，dim 环境），色调曲线只作用于 J，色度压缩改 M，色域压缩沿等 h 线向焦点移动，最后以 Rec.709 D65 极限色域输出并裁剪到 0–1。色相表（cusp、reach M、上包络 gamma，各 360 项）在首次调用时生成，约 30 ms。中性灰 0.18 输出约 10 cd/m²，场景值 128（`r_hit`）到达 100 cd/m²，晶格的 ±6.5 EV 范围内没有节点到达显示白；裁剪前 JMh 色相不变，晶格中由最终裁剪造成的色相偏差最大 3.7°。未实现 D60 白点模拟、其他峰值亮度与逆变换。Minimal AgX 与 Blender 4.3.0 的对照使用上文相同的晶格与显示编码。
 - 关键帧之间以 `s = 3t² − 2t³` 做坐标插值，中间帧标为「过渡示意」，不代表变换强度或新的色彩空间。跨坐标域时轴标签标明「过渡」，仅关键帧显示对应的输入／输出状态。固定色样及矩阵读数明确标注输入与最终输出。
 - RGC 第一步将 S-Gamut3 坐标过渡到 AP1，期间不显示 AP1 越界统计。第二步在 AP1 中插值，逐帧按当前未平移的坐标统计含负通道的节点（容差 `1e-9`）；通道大于 1 不算 AP1 色域之外。RGC 的 AP1 阶段按当前线性坐标重新生成显示颜色；各阶段颜色以扩展 sRGB 交给显示层裁剪，Display P3 屏幕上保留 sRGB 之外的部分。
 - RGC 使用 `A = max(R,G,B)` 和 `d = (A − c) / abs(A)`；`A = 0` 时距离为零，重建结果也为零，包括 `[-1,0,0]` 等含负通道的输入。其余距离压缩和参数不变。

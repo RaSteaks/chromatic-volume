@@ -43,6 +43,8 @@ interface Curve {
   dash?: number[];
   /** Exposure at the nominal signal peak, independent of the code-range display. */
   extrapolateAfter?: number;
+  /** A production grey card can sit at a different input on a display-light curve. */
+  grayCard?: { input: number; label: string };
   value: (x: number) => number;
 }
 function marker(
@@ -74,6 +76,7 @@ interface Summary<C extends Curve> {
   title: string;
   head: string[];
   row: (curve: C, code: (signal: number) => number) => string[];
+  note?: (curves: C[], code: (signal: number) => number) => string;
 }
 const BITS = 10;
 /** Signal change per stop, central difference. */
@@ -211,6 +214,19 @@ function curveFigure<C extends Curve>(options: {
             ctx.fill();
           }
         }
+        // One annotated square marks the display-referred grey card. A full
+        // vertical marker here would imply the same exposure for every curve.
+        if (view === 'signal') {
+          for (const c of shown) {
+            if (!c.grayCard) continue;
+            const x = f.sx(Math.log2(c.grayCard.input));
+            const y = f.sy(c.value(c.grayCard.input));
+            ctx.strokeStyle = INK.bright;
+            ctx.lineWidth = 2;
+            ctx.strokeRect(x - 4, y - 4, 8, 8);
+            label(ctx, c.grayCard.label, x - 7, y - 10, INK.bright, 'right');
+          }
+        }
         ctx.strokeStyle = INK.bright;
         ctx.beginPath();
         ctx.moveTo(f.sx(exposure), f.top);
@@ -264,6 +280,11 @@ function curveFigure<C extends Curve>(options: {
           ]),
         ),
       );
+      const note = options.summary.note?.(
+        shown.map((r) => r.curve),
+        code,
+      );
+      if (note) summary.append(el('span', { class: 'muted' }, note));
     };
     const update = () => {
       const span = codeSpan(BITS, range);
@@ -395,6 +416,8 @@ function steepest(value: (stops: number) => number, from: number, to: number) {
 const stopsText = (v: number) =>
   Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}` : '> 40';
 
+const HDR_REFERENCE_WHITE = 203; // cd/m²; ITU-R BT.2408, Table 1
+const PQ_GRAY_CARD = 26; // nominal display luminance of an 18% reflectance card
 export const transferCurves = [
   {
     id: 'srgb',
@@ -421,8 +444,9 @@ export const transferCurves = [
     id: 'pq',
     name: 'PQ',
     color: SERIES[4],
-    extrapolateAfter: Math.log2(10000 / 203),
-    value: (x) => pqEncode(x * 203),
+    extrapolateAfter: Math.log2(10000 / HDR_REFERENCE_WHITE),
+    grayCard: { input: PQ_GRAY_CARD / HDR_REFERENCE_WHITE, label: 'PQ 灰卡' },
+    value: (x) => pqEncode(x * HDR_REFERENCE_WHITE),
   },
   {
     id: 'hlg',
@@ -637,17 +661,27 @@ const figures: FigureDef[] = [
     conditions:
       '横轴按各自参考白计档 · PQ 逆 EOTF 输入显示光（白 203 cd/m²）· HLG OETF 输入场景光（参考白信号 75%）· Log 场景中灰 0.18',
     reading:
-      '实线表示标称信号，虚线表示超过 1 后的公式外推。信号图显示 0–2.2，超出画框的值可用游标读取。斜率图按所选曲线的完整范围缩放。Legal 码值将信号重新映射到 64–940，例如 S-Log3 的 18% 中灰由原生 420 映射为 424。',
+      '实线是标称信号，虚线是公式外推。竖线 ×0.18 表示各曲线输入白的 18%；PQ 曲线上的方点标出 18% 反射灰卡的标称显示亮度 26 cd/m²。切换 Full / Legal 可读出两种量化范围的码值。',
     grade: 'reference',
     highlight:
-      '在摄影机记录、调色工作编码与 HDR 交付之间切换时，先确认曲线用途和输入标尺。对照 LogC4、S-Log3、DaVinci Intermediate 与 PQ／HLG 的中灰、白和高光码值；斜率图给出每档的信号变化，游标另按所选范围换算码值/档。这里的编码余量不等于摄影机传感器的实测动态范围。',
+      '拍摄灰卡时，Sony S-Log3 的 18% 反射率对应原生码 420。按 BT.2408 的标称 HDR 制作条件，同一灰卡的显示亮度约为 26 cd/m²，PQ 的 10-bit Full 码约为 389。调色或改变曝光会移动实际落点。斜率图可查看每档分配到多少编码信号。',
     provenance: {
       data: '各标准公式；LogC4、S-Log3、DaVinci Intermediate 已对照 Colour Science 0.4.4 验证',
       domain:
-        'sRGB、Rec.709 和 Gamma 2.4 在漫反射白处达到信号 1。PQ 峰值为 10 000 cd/m²，HLG 参考白为 75% 信号。Log 曲线以归一化编码值 1 为图中的标称上限。',
+        '参考灰列中，PQ 采用 BT.2408-7 表 1 的 26 cd/m²，其余曲线取各自参考白输入的 0.18。PQ 参考白为 203 cd/m²。HLG 的场景参考白编码为 75%，表 1 的 HLG 亮度条件为 1000 cd/m² 参考显示器。Log 原生码与 Legal 重映射分列。',
       approximation: 'HLG 只画 OETF，未含系统 gamma 与 OOTF',
       reference:
         'IEC 61966-2-1；ITU-R BT.709、BT.1886、BT.2100、BT.2408；ARRI LogC4 规范；Sony S-Log3 技术摘要；Blackmagic DaVinci Wide Gamut 白皮书',
+      links: [
+        {
+          label: 'ITU-R BT.2408-7 · 表 1 标称制作亮度',
+          href: 'https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-7-2023-PDF-E.pdf#page=8',
+        },
+        {
+          label: 'Sony · S-Log3 反射率与原生码值',
+          href: 'https://pro.sony/s3/cms-static-content/uploadfile/06/1237494271406.pdf#page=6',
+        },
+      ],
     },
     mount: curveFigure({
       curves: transferCurves,
@@ -659,20 +693,25 @@ const figures: FigureDef[] = [
       signalTop: 2.2,
       markers: [
         [0, '漫反射白'],
-        [Math.log2(0.18), '18% 灰'],
+        [Math.log2(0.18), '输入 ×0.18'],
       ],
       initial: 0,
       summary: {
         title: '码值与余量',
-        head: ['白', '中灰', '白以上 档'],
+        head: ['白', '参考灰', '白以上 档'],
         row: (c, code) => [
           String(code(c.value(1))),
-          String(code(c.value(0.18))),
+          String(code(c.value(c.grayCard?.input ?? 0.18))),
           stopsText(c.extrapolateAfter),
         ],
+        note: (shown, code) =>
+          shown.some((c) => c.id === 'pq')
+            ? `PQ 参考灰取 26 cd/m²。若取显示白 ×0.18，则为 36.54 cd/m²、码值 ${code(pqEncode(HDR_REFERENCE_WHITE * 0.18))}。`
+            : '',
       },
       extra: (c, stops, range) => {
-        if (c.id === 'pq') return `${(203 * 2 ** stops).toPrecision(4)} cd/m²`;
+        if (c.id === 'pq')
+          return `${(HDR_REFERENCE_WHITE * 2 ** stops).toPrecision(4)} cd/m²`;
         if (range === 'legal' && ['slog3', 'logc4'].includes(c.id))
           return stops <= c.extrapolateAfter
             ? `Legal 重映射 · 原生码值 ${codeValue(c.value(2 ** stops), BITS, 'full')}`

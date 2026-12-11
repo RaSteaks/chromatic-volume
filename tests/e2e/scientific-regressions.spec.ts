@@ -1,6 +1,24 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { colorSources } from '../../src/targets';
 
+test('an extended HSL coordinate survives display clipping and exposes the outgoing eight-bit channels', async ({
+  page,
+}) => {
+  await page.goto('/?fig=oklab&display=srgb');
+  await page.locator('.advanced > summary').click();
+  await page.locator('#source').selectOption('p3');
+  await page.locator('#target').selectOption('hsl');
+  const sample = page.locator('#sample-index');
+  await sample.fill('649'); // Red vertex of the 9³ source lattice.
+  await sample.press('Tab');
+  await expect(page.locator('#coordinate-values')).toContainText('152.3457');
+  await expect(page.locator('#display-encoding')).toContainText(
+    '1.0931 / -0.2267 / -0.1501 → 8-bit 255 / 0 / 0',
+  );
+  await page.locator('#source').selectOption('srgb');
+  await expect(page.locator('#display-encoding')).toBeHidden();
+});
+
 async function sampleBitmap(page: Page, panel: Locator, sample: number) {
   const input = page.locator('#sample-index');
   await input.fill(String(sample));
