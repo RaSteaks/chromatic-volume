@@ -417,11 +417,11 @@ const figures: FigureDef[] = [
     highlight:
       '分析霓虹、车灯等高饱和高光时，观察通道比例如何随显示变换改变。ACES 2.0 的色调曲线只改 J，色度压缩随亮度收拢 M，色域压缩沿等 h 线进行；跟踪色向白收拢时 JMh 色相基本不变，残余偏差来自最终的 0–1 裁剪。以 Oklab 衡量，高亮蓝仍略偏紫，因为两种模型的等色相线不同。中性灰到场景值 128（中灰以上约 9.5 档）才达 100 cd/m²，本晶格内没有节点到达显示白。',
     provenance: {
-      data: 'ACES 2.0 参考 CTL（aces-core：Lib.Academy.OutputTransform、Lib.Academy.Tonescale）',
+      data: 'ACES 2.0 参考 CTL（aces-core：Lib.Academy.OutputTransform、Lib.Academy.Tonescale）。上包络指数取自 OpenColorIO 2.6.0 的 Rec.709 D65、100 cd/m² 预设。',
       domain:
         '线性 Rec.709 场景值经 Bradford 适配转为 ACES2065-1；输出 Rec.709 D65 线性显示值（1 = 100 cd/m²），裁剪到 0–1 后做 sRGB 分段编码',
       approximation:
-        '双精度计算，360 项色相表。非均匀色相区间内的上包络插值与 OpenColorIO 2.6 对齐。已验证 Rec.709 D65、100 cd/m² 前向预设。',
+        '逐点运算使用双精度。色域上包络用 360 个预计算指数，在相邻色相节点之间按实际角度间隔插值。仅覆盖该预设的前向变换。',
       reference:
         'AMPAS / ASWF, ACES 2.0 Output Transform；Hellwig 2022 CAM（ACES 简化版）',
       links: [

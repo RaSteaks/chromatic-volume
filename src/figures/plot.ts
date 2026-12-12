@@ -478,8 +478,10 @@ export function playback(options: {
         value = Math.min(Math.max(value, options.min), options.max);
       } else value = options.min;
     }
-    control.set(value);
-    options.onChange(value);
+    // Keep fractional progress between frames, but plot the exact sample a
+    // user can reproduce by moving the slider to the same position.
+    const sampled = control.set(value);
+    options.onChange(sampled);
     frame = requestAnimationFrame(tick);
   };
   const render = () => {
@@ -509,9 +511,8 @@ export function playback(options: {
   return {
     element: el('div', { class: 'playback' }, toggle, control.element),
     set(v: number) {
-      value = v;
-      control.set(v);
-      options.onChange(v);
+      value = control.set(v);
+      options.onChange(value);
     },
     pause,
     destroy() {

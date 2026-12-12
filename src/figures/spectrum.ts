@@ -18,11 +18,11 @@ import {
   blackbodyXy,
   CAMERAS,
   cctDuv,
-  CMF,
-  CMF_10,
   D65_SPD,
   emissionToXYZ,
   metamericPair,
+  OBSERVER_1931,
+  OBSERVER_1964,
   reflectanceToXYZ,
   RGB_CMF,
   spectralLocus,
@@ -54,24 +54,33 @@ import {
 } from './plot';
 
 const LAMBDA: [number, number] = [380, 780];
+// Only the display window is narrower than the observer tables. Keep their
+// original 1 nm samples for both the curves and the selected wavelength.
+const observerWindow = (observer: typeof OBSERVER_1931) =>
+  observer.xyz.slice(
+    LAMBDA[0] - observer.start,
+    LAMBDA[1] - observer.start + 1,
+  ) as Vec3[];
+const twoDegree = observerWindow(OBSERVER_1931);
+const tenDegree = observerWindow(OBSERVER_1964);
 const series = (values: number[], start = 380, step = 5) =>
   values.map((v, i) => [start + i * step, v] as [number, number]);
-const at = (values: number[], lambda: number) => {
-  const p = (lambda - 380) / 5;
+// The historical CIE RGB table is only available on a 5 nm grid.
+const rgbCmfAt = (values: number[], lambda: number) => {
+  const p = (lambda - LAMBDA[0]) / 5;
   const i = Math.min(Math.floor(p), values.length - 2);
   return values[i] + (values[i + 1] - values[i]) * (p - i);
 };
-const spectralColors = WAVELENGTHS.map((_, i) =>
-  css(chromaticityColor([CMF.x[i], CMF.y[i], CMF.z[i]])),
-);
+const spectralColors = twoDegree.map((xyz) => css(chromaticityColor(xyz)));
 function spectrumBand(ctx: CanvasRenderingContext2D, f: Frame) {
   const y = f.top + f.height + 22,
     h = 5;
-  WAVELENGTHS.forEach((w, i) => {
-    const brightness = Math.min(CMF.y[i] * 3, 1);
+  twoDegree.forEach((xyz, i) => {
+    const w = LAMBDA[0] + i;
+    const brightness = Math.min(xyz[1] * 3, 1);
     ctx.globalAlpha = 0.25 + 0.75 * brightness;
     ctx.fillStyle = spectralColors[i];
-    ctx.fillRect(f.sx(w - 2.5), y, f.sx(w + 2.5) - f.sx(w - 2.5) + 0.5, h);
+    ctx.fillRect(f.sx(w - 0.5), y, f.sx(w + 0.5) - f.sx(w - 0.5) + 0.5, h);
   });
   ctx.globalAlpha = 1;
 }
@@ -115,17 +124,17 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
   return ({ host, controls, readout }: FigureContext) => {
     const curves =
       kind === 'xyz'
-        ? [
-            { name: 'x̄', values: CMF.x, color: SERIES[0] },
-            { name: 'ȳ', values: CMF.y, color: SERIES[1] },
-            { name: 'z̄', values: CMF.z, color: SERIES[2] },
-          ]
+        ? ['x̄', 'ȳ', 'z̄'].map((name, i) => ({
+            name,
+            values: twoDegree.map((xyz) => xyz[i]),
+            color: SERIES[i],
+          }))
         : [
             { name: 'r̄', values: RGB_CMF.r, color: SERIES[0] },
             { name: 'ḡ', values: RGB_CMF.g, color: SERIES[1] },
             { name: 'b̄', values: RGB_CMF.b, color: SERIES[2] },
           ];
-    const ten = [CMF_10.x, CMF_10.y, CMF_10.z];
+    const ten = [0, 1, 2].map((i) => tenDegree.map((xyz) => xyz[i]));
     // Reserve space for both observers so toggling the overlay keeps the
     // same scale and the taller 10° z̄ peak remains fully visible.
     const all = [
@@ -137,6 +146,12 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
       Math.max(...all) * 1.08,
     ];
     let lambda = 520;
+    const curveValue = (values: number[]) =>
+      kind === 'xyz' ? values[lambda - LAMBDA[0]] : rgbCmfAt(values, lambda);
+    const paths = curves.map((c) =>
+      series(c.values, LAMBDA[0], kind === 'xyz' ? 1 : 5),
+    );
+    const tenPaths = ten.map((values) => series(values, LAMBDA[0], 1));
     let showTen = false;
     let lastFrame: Frame | null = null;
     const info = el('div', { class: 'readout-list' });
@@ -185,11 +200,11 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
         cursor(ctx, f, lambda);
         if (showTen)
           curves.forEach((c, i) =>
-            polyline(ctx, f, series(ten[i]), c.color + 'a0', 1.4, [5, 3]),
+            polyline(ctx, f, tenPaths[i], c.color + 'a0', 1.4, [5, 3]),
           );
-        curves.forEach((c) => {
-          polyline(ctx, f, series(c.values), c.color, 2);
-          dot(ctx, f.sx(lambda), f.sy(at(c.values, lambda)), c.color);
+        curves.forEach((c, i) => {
+          polyline(ctx, f, paths[i], c.color, 2);
+          dot(ctx, f.sx(lambda), f.sy(curveValue(c.values)), c.color);
         });
         curves.forEach((c, i) =>
           label(
@@ -217,18 +232,18 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
       kind === 'xyz' ? 'CIE 1931 配色函数' : 'CIE 1931 RGB 配色函数',
     );
     const update = () => {
-      const values = curves.map((c) => at(c.values, lambda));
-      const xyz: Vec3 = [
-        at(CMF.x, lambda),
-        at(CMF.y, lambda),
-        at(CMF.z, lambda),
-      ];
+      const values = curves.map((c) => curveValue(c.values));
+      const xyz = twoDegree[lambda - LAMBDA[0]];
       const [x, y] = xyzToXy(xyz);
       const uv = xyToUvPrime([x, y]);
-      const tenValues = ten.map((values) => at(values, lambda)) as Vec3;
+      const tenValues = tenDegree[lambda - LAMBDA[0]];
       const [x10, y10] = xyzToXy(tenValues);
       info.replaceChildren(
-        el('strong', {}, `λ = ${lambda.toFixed(0)} nm`),
+        el(
+          'strong',
+          {},
+          `λ = ${lambda} nm${kind === 'rgb' && lambda % 5 !== 0 ? ' · RGB 插值' : ''}`,
+        ),
         readoutTable(
           kind === 'xyz' && showTen ? ['', '2°', '10°'] : ['', '值'],
           curves.map((c, i) =>
@@ -889,18 +904,17 @@ export function fitCameraSensitivity(
   camera: (typeof CAMERAS)[string],
   commonGrid: boolean,
 ) {
-  // All four instruments have measured samples on the common 10 nm grid.
-  // Neither the sensor nor the observer needs interpolation for these fits.
+  // The common grid is the intersection of the published wavelength tables.
+  // The original instrument sampling may differ from the delivered data.
   const samples = camera.r.flatMap((r, i) => {
     const nm = camera.start + i * camera.step;
     if (commonGrid && (nm < 400 || nm > 680 || (nm - 400) % 10 !== 0))
       return [];
-    const k = (nm - WAVELENGTHS[0]) / (WAVELENGTHS[1] - WAVELENGTHS[0]);
     return [
       {
         nm,
         sensor: [r, camera.g[i], camera.b[i]] as Vec3,
-        observer: [CMF.x[k], CMF.y[k], CMF.z[k]] as Vec3,
+        observer: twoDegree[nm - LAMBDA[0]],
       },
     ];
   });
@@ -978,13 +992,13 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         yFormat: (v) => v.toFixed(1),
       });
       (['r', 'g', 'b'] as const).forEach((c, i) => {
-        const measured = series(
+        const samples = series(
           camera[c].map((v) => v / peak),
           camera.start,
           camera.step,
         );
-        polyline(ctx, top, measured, SERIES[i], 1.4);
-        for (const [nm, value] of measured)
+        polyline(ctx, top, samples, SERIES[i], 1.4);
+        for (const [nm, value] of samples)
           dot(ctx, top.sx(nm), top.sy(value), SERIES[i], 1.6);
       });
       label(
@@ -998,7 +1012,7 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
       );
       ctx.save();
       ctx.translate(0, half + 10);
-      const all = [...CMF.x, ...CMF.y, ...CMF.z];
+      const all = twoDegree.flat();
       const bottom = frame(
         width,
         half,
@@ -1018,8 +1032,18 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         yFormat: (v) => v.toFixed(1),
       });
       spectrumBand(ctx, bottom);
-      [CMF.x, CMF.y, CMF.z].forEach((values, i) => {
-        polyline(ctx, bottom, series(values), SERIES[i] + '90', 1.6);
+      [0, 1, 2].forEach((i) => {
+        polyline(
+          ctx,
+          bottom,
+          series(
+            twoDegree.map((xyz) => xyz[i]),
+            LAMBDA[0],
+            1,
+          ),
+          SERIES[i] + '90',
+          1.6,
+        );
         polyline(
           ctx,
           bottom,
@@ -1051,7 +1075,7 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
       el(
         'span',
         {},
-        `拟合范围 ${fit.fitted[0].nm}–${fit.fitted[fit.fitted.length - 1].nm} nm · ${commonGrid ? 10 : camera.step} nm 间隔 · ${fit.fitted.length} 个实测波长`,
+        `拟合范围 ${fit.fitted[0].nm}–${fit.fitted[fit.fitted.length - 1].nm} nm · ${commonGrid ? 10 : camera.step} nm 间隔 · ${fit.fitted.length} 个${commonGrid ? '共同网格' : '原表'}采样点`,
       ),
       readoutTable(
         ['', '相对 RMS 残差'],
@@ -1078,7 +1102,7 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
       segmented(
         '拟合取样',
         [
-          { id: 'native', name: '各机实测网格' },
+          { id: 'native', name: '各机原表网格' },
           { id: 'common', name: '四机共同网格' },
         ] as const,
         'native',
@@ -1096,7 +1120,7 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
 const figures: FigureDef[] = [
   {
     id: 'cmf',
-    conditions: 'CIE 1931 2° · 可叠加 CIE 1964 10° · 380–780 nm / 5 nm',
+    conditions: 'CIE 1931 2° · 可叠加 CIE 1964 10° · 380–780 nm / 1 nm',
     reading:
       '三条曲线给出等辐射通量单色刺激的配色函数值 x̄、ȳ、z̄。移动竖直游标可查看所选波长的数值、色度和色样。',
     grade: 'reference',
@@ -1104,15 +1128,27 @@ const figures: FigureDef[] = [
       '理解片场光源的颜色与亮度，需要看光谱如何经标准观察者加权成 XYZ。移动读数可比较不同波长的贡献；2° 的 ȳ 对应光度函数 V(λ)。这些曲线描述人眼配色参照，摄影机感光响应需另看「相机灵敏度与 Luther 条件」。',
     provenance: {
       data: 'CIE 1931 2° 与 CIE 1964 10° 标准观察者（Colour Science 0.4.4）',
-      domain: '线性插值读取 5 nm 网格之间的波长',
+      domain:
+        '曲线和读数直接使用 1 nm 表值。CIE 1964 原表中从 560 nm 起缺省的 z̄₁₀，沿用 Colour 的零值约定。',
       approximation: `色样在 ${displayName} 线性通道中先裁剪负值，再将最大值归一为 1`,
       reference: 'CIE 015:2018',
+      links: [
+        {
+          label: 'CIE 1931 2° · 1 nm 原表',
+          href: 'https://cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer',
+        },
+        {
+          label: 'CIE 1964 10° · 1 nm 原表',
+          href: 'https://cie.co.at/datatable/cie-1964-colour-matching-functions-10-degree-observer',
+        },
+      ],
     },
     mount: cmfFigure('xyz'),
   },
   {
     id: 'rgb-cmf',
-    conditions: 'CIE 1931 RGB · 2° · 标准基色 700 / 546.1 / 435.8 nm',
+    conditions:
+      'CIE 1931 RGB · 2° · 标准基色 700 / 546.1 / 435.8 nm · RGB 原表 5 nm',
     reading:
       '三条曲线给出用 700 / 546.1 / 435.8 nm 三个原色匹配单色光所需的量 r̄、ḡ、b̄。红色底标出负值区域。所选波长的 xy、u′v′ 和色样由同波长的 CIE 1931 2° XYZ 配色函数求得。',
     grade: 'reference',
@@ -1120,6 +1156,8 @@ const figures: FigureDef[] = [
       '部分波长需要把一种基色加到待匹配光一侧，读数因而为负。这里的曲线来自 Wright 和 Guild 的实验结果，经换基后统一用 CIE 1931 RGB 的三个标准基色表示。',
     provenance: {
       data: 'Wright & Guild 1931 2° RGB CMFs（Colour Science 0.4.4）',
+      approximation:
+        'RGB 函数在 5 nm 表值间线性插值。色度和色样直接读取 1 nm 的 CIE 1931 XYZ 表。',
       domain:
         'Wright 仪器使用 650、530、460 nm。标准化后采用 700、546.1、435.8 nm，基色单位使等能白的三个刺激值相等。',
       reference: 'CIE 1931；Broadbent 2004，doi:10.1002/col.20020',
@@ -1211,22 +1249,23 @@ const figures: FigureDef[] = [
   },
   {
     id: 'luther',
-    conditions: 'rawtoaces-data 与 NPL 实测灵敏度 · 对 x̄ȳz̄ 的最小二乘 3×3 拟合',
+    conditions:
+      'rawtoaces-data 与 NPL 光谱灵敏度表 · 对 x̄ȳz̄ 的最小二乘 3×3 拟合',
     reading:
-      '上图的点标出相机实测波长，连线便于跟踪各通道。下图细实线是 CIE 配色函数，虚线是用 3×3 矩阵拟合的结果。切换取样方式可按同一批波长比较相机。',
+      '上图的点对应相机原表中的波长，连线便于跟踪各通道。下图细实线是 CIE 配色函数，虚线是用 3×3 矩阵拟合的结果。切换取样方式可按同一批波长比较相机。',
     grade: 'reference',
     highlight:
-      '比较不同相机时选「四机共同网格」，每次拟合都使用 400–680 nm 的 29 个实测波长。比较单台相机的通道误差时选「各机实测网格」，可保留该机测得的波段与间隔。',
+      '比较不同相机时选「四机共同网格」，用四份表共有的 29 个波长拟合。选「各机原表网格」可保留各自的波段和间隔。点数表示参与拟合的表格行数，仪器实际测量次数须查测量记录。',
     provenance: {
       data: 'ARRI D21（scitech，2017）、Sony α7S III（Weta Digital physlight，2025）：AMPAS rawtoaces-data，Apache-2.0；Nikon 5100、Sigma SD Merrill：NPL（Colour Science 0.4.4）',
       domain:
-        '在实测网格上按波长等权拟合 CIE 1931 2°。各通道残差为误差向量范数除以目标向量范数，合计使用三个通道的全部分量。',
+        '按所选网格逐波长等权拟合 CIE 1931 2°。各通道残差为误差向量范数除以目标向量范数，合计使用三个通道的全部分量。',
       approximation:
-        '光谱拟合不等于实际相机矩阵（后者按训练色样与光源优化）；D21 是 ALEXA 之前的机型，α7S III 为无反相机，均不代表 ALEXA／VENICE 系列的响应；Sigma SD Merrill 仅 400–680 nm，在测量范围内拟合',
+        '实际相机矩阵通常还按训练色样与光源优化。Sigma 原表仅覆盖 400–680 nm。Sony 表中 730–780 nm 的 11 行数据相同，按原表保留。各型号的结果仅适用于所列数据。',
       reference: 'Luther 1927；Ives 1915',
       links: [
         {
-          label: 'NPL · Nikon 与 Sigma 实测点',
+          label: 'NPL · Nikon 与 Sigma 原表',
           href: 'https://github.com/colour-science/colour/blob/v0.4.4/colour/characterisation/datasets/cameras/dslr/sensitivities.py',
         },
         {

@@ -186,13 +186,22 @@ test('Luther fits retain the native Sigma grid and permit equal-grid camera comp
   await page.goto('/?fig=luther');
   await page.getByRole('button', { name: /Sigma/ }).click();
   const info = page.locator('.figure-readout');
-  await expect(info).toContainText('10 nm 间隔 · 29 个实测波长');
+  await expect(info).toContainText('10 nm 间隔 · 29 个原表采样点');
   await expect(info).toContainText('36.1%');
   await page.getByRole('button', { name: /Nikon/ }).click();
-  await expect(info).toContainText('5 nm 间隔 · 81 个实测波长');
+  await expect(info).toContainText('5 nm 间隔 · 81 个原表采样点');
   await page.getByRole('button', { name: '四机共同网格' }).click();
-  await expect(info).toContainText('400–680 nm · 10 nm 间隔 · 29 个实测波长');
+  await expect(info).toContainText(
+    '400–680 nm · 10 nm 间隔 · 29 个共同网格采样点',
+  );
   await expect(info).toContainText('29.7%');
+  await page.getByRole('button', { name: /Sony/ }).click();
+  await expect(info).toContainText('29 个共同网格采样点');
+  await page.getByRole('button', { name: '各机原表网格' }).click();
+  await expect(info).toContainText('380–780 nm · 5 nm 间隔 · 81 个原表采样点');
+  await expect(page.locator('.figure-provenance')).toContainText(
+    '730–780 nm 的 11 行数据相同',
+  );
 });
 
 test('D50 readouts and the displayed patches distinguish reinterpretation from Bradford adaptation', async ({
@@ -480,6 +489,37 @@ test('chromaticity probe reports temperatures beyond its supported range', async
     path: 'artifacts/fix-cct-boundary.png',
     fullPage: true,
   });
+});
+
+test('matching functions use CIE 1 nm samples between historical RGB table entries', async ({
+  page,
+}) => {
+  await page.goto('/?fig=cmf');
+  await page.locator('#cmf-10').check();
+  const wavelength = page.locator('#lambda');
+  const readout = page.locator('.figure-readout');
+  // Off-grid values from the CIE 1931 and 1964 original CSVs.
+  await wavelength.fill('418');
+  await expect(readout).toContainText('0.51969');
+  await wavelength.fill('442');
+  await expect(readout).toContainText('2.00570');
+  await wavelength.fill('498');
+  await expect(readout).toContainText('10°：x 0.0043 y 0.6341');
+  await wavelength.fill('517');
+  await expect(readout).toContainText('x 0.0522 y 0.8252');
+  const swatch = await readout
+    .locator('.readout-swatch i')
+    .getAttribute('style');
+  await page.locator('.figure-link[data-figure="rgb-cmf"]').click();
+  await wavelength.fill('517');
+  await expect(readout).toContainText('517 nm · RGB 插值');
+  await expect(readout).toContainText('x 0.0522 y 0.8252');
+  await expect(readout.locator('.readout-swatch i')).toHaveAttribute(
+    'style',
+    swatch!,
+  );
+  await wavelength.fill('520');
+  await expect(readout).not.toContainText('RGB 插值');
 });
 
 test('10-degree CMF overlay leaves its blue peak inside the plot', async ({

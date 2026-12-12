@@ -1,3 +1,4 @@
+import rec709Preset from '../data/aces2-rec709-100nit.json' with { type: 'json' };
 import type { Vec3 } from '../model';
 import {
   bradford,
@@ -686,67 +687,23 @@ function buildReachTable(p: ODTParams) {
   return table;
 }
 
-// Smallest upper-hull gamma whose approximate boundary lies outside the top
-// of the limiting cube at five J positions between the cusp and J max.
-function buildUpperHullGamma(p: ODTParams) {
-  const table = new Float64Array(TOTAL);
-  const positions = [0.01, 0.1, 0.5, 0.8, 0.99];
-  const luminanceLimit = p.peak / REF_LUMINANCE;
-  for (let i = BASE; i < BASE + TABLE; i++) {
-    const [cuspJ, cuspM, hue] = p.cusps[i];
-    const cusp: [number, number] = [cuspJ, cuspM];
-    const threshold = lerp(cuspJ, p.limitJMax, FOCUS_GAIN_BLEND);
-    const focusJ = focusJFor(cuspJ, p.midJ, p.limitJMax);
-    const tests = positions.map((position) => {
-      const J = lerp(cuspJ, p.limitJMax, position);
-      const gain = focusGain(J, threshold, p.limitJMax, p.focusDist);
-      const intersect = solveJIntersect(J, cuspM, focusJ, p.limitJMax, gain);
-      return {
-        intersect,
-        slope: compressionVectorSlope(intersect, focusJ, p.limitJMax, gain),
-        cusp: solveJIntersect(cuspJ, cuspM, focusJ, p.limitJMax, gain),
-      };
-    });
-    const fits = (gammaTopInv: number) =>
-      tests.every((test) => {
-        const M = gamutBoundaryM(
-          cusp,
-          p.limitJMax,
-          gammaTopInv,
-          p.lowerHullGammaInv,
-          test.intersect,
-          test.slope,
-          test.cusp,
-        );
-        const J = test.intersect + test.slope * M;
-        return jmhToRgb([J, M, hue], p.limit).some((v) => v > luminanceLimit);
-      });
-    let low = 0,
-      high = 0.4;
-    while (!fits(1 / high) && high < 5) {
-      low = high;
-      high += 0.4;
-    }
-    while (high - low > 1e-5) {
-      const gamma = (high + low) / 2;
-      if (fits(1 / gamma)) high = gamma;
-      else low = gamma;
-    }
-    table[i] = 1 / high;
-  }
-  table[0] = table[TABLE];
-  table[BASE + TABLE] = table[BASE];
-  return table;
-}
-
-function initODT(peak: number, limiting: Chromaticities): ODTParams {
+function initODT(): ODTParams {
+  // Near white, matrix rounding can flip the binary search for a whole hue
+  // interval. Use the fitted exponents of this specific OCIO 2.6 preset.
+  // Wrap the nominal entries just like the locally computed cusp table.
+  const peak = 100;
+  const upperHullGammaInv = new Float64Array(TOTAL);
+  upperHullGammaInv.set(rec709Preset.upperHullGammaInv, BASE);
+  upperHullGammaInv[0] = upperHullGammaInv[TABLE];
+  upperHullGammaInv[BASE + TABLE] = upperHullGammaInv[BASE];
   const input = initJMh(AP0);
   const ts = initTonescale(peak);
   const p = {
     peak,
     input,
     reach: initJMh(AP1),
-    limit: initJMh(limiting),
+    limit: initJMh(REC709),
+    upperHullGammaInv,
     ts,
     limitJMax: yToJ(peak, input),
     sat: Math.max(
@@ -770,7 +727,6 @@ function initODT(peak: number, limiting: Chromaticities): ODTParams {
     ),
   );
   p.cusps = buildCuspTable(p.hues, p);
-  p.upperHullGammaInv = buildUpperHullGamma(p);
   return p;
 }
 
@@ -798,7 +754,7 @@ const AP0_TO_AP1 = product(rgbToXyz(AP0), invert(rgbToXyz(AP1)));
 const AP1_TO_AP0 = invert(AP0_TO_AP1);
 
 let params: ODTParams | undefined;
-const odt = () => (params ??= initODT(100, REC709));
+const odt = () => (params ??= initODT());
 
 /** ACES2065-1 → Rec.709 linear display light, 1 = 100 cd/m², unclamped. */
 export function aces2OutputFromAP0(aces: Vec3): Vec3 {

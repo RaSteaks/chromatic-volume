@@ -6,9 +6,12 @@ export type Spectrum = number[];
 export const WAVELENGTHS: number[] = spectral.cmf.x.map(
   (_, i) => spectral.start + i * spectral.step,
 );
+/** Integration weights matched to the 5 nm illuminant and reflectance grid. */
 export const CMF = spectral.cmf;
-/** CIE 1964 10° standard observer, same 380–780 nm / 5 nm grid. */
-export const CMF_10 = spectral.cmf10;
+// Both observers are tabulated at 1 nm from 360 to 830 nm. Read integer
+// wavelengths directly to keep the matching-function plot and locus aligned.
+export const OBSERVER_1931 = spectral.observer1931;
+export const OBSERVER_1964 = spectral.observer1964;
 export const D65_SPD: Spectrum = spectral.d65;
 export const A_SPD: Spectrum = spectral.a;
 export const RGB_CMF = spectral.rgbCmf;
@@ -52,8 +55,8 @@ export function blackbodySpd(temperature: number, normalizeAt = 560): Spectrum {
 // The plotted SPD has a shorter wavelength span. CCT becomes especially
 // sensitive to the blue tail at high temperatures, so integrate the complete
 // observer here. Only the thermal denominator changes during the search.
-const planckWeights = spectral.observer1931.xyz.map(([x, y, z], i) => {
-  const nm = spectral.observer1931.start + spectral.observer1931.step * i;
+const planckWeights = OBSERVER_1931.xyz.map(([x, y, z], i) => {
+  const nm = OBSERVER_1931.start + OBSERVER_1931.step * i;
   const scale = (560 / nm) ** 5;
   return [C2 / (nm * 1e-9), x * scale, y * scale, z * scale];
 });

@@ -6,8 +6,8 @@ Run with the pinned reference environment (see docs/COLOR-SCIENCE.md):
 
 Outputs
 -------
-src/data/spectral.json   Full 1 nm 1931 observer for Planckian colorimetry; 5 nm
-                         observer/illuminant plots; native camera measurements: NPL
+src/data/spectral.json   Full 1 nm CIE 1931 and 1964 observers, 5 nm RGB CMFs
+                         and illuminant data, camera tables on their published grids: NPL
                          Nikon / Sigma from Colour Science, ARRI D21 and
                          Sony α7S III from scripts/data/rawtoaces-data/.
 src/data/gamuts.json     Original 1 nm CIE 1931 chromaticity locus, Pointer's
@@ -67,7 +67,8 @@ cmf_values = cmfs.values
 locus_observer = colour.MSDS_CMFS["CIE 1931 2 Degree Standard Observer"]
 assert locus_observer.shape.interval == 1
 locus_xy = colour.XYZ_to_xy(locus_observer.values)
-cmfs_10 = colour.MSDS_CMFS["CIE 1964 10 Degree Standard Observer"].copy().align(SHAPE)
+cmfs_10 = colour.MSDS_CMFS["CIE 1964 10 Degree Standard Observer"]
+assert cmfs_10.shape == locus_observer.shape
 wright_guild = colour.MSDS_CMFS["Wright & Guild 1931 2 Degree RGB CMFs"].copy().align(SHAPE)
 d65 = resample(colour.SDS_ILLUMINANTS["D65"])
 illuminant_a = resample(colour.SDS_ILLUMINANTS["A"])
@@ -95,8 +96,8 @@ for name, stem in (
     }
 for name in colour.MSDS_CAMERA_SENSITIVITIES:
     msds = colour.MSDS_CAMERA_SENSITIVITIES[name]
-    # A fitted residual must weight real measurements. Sprague resampling
-    # also creates a negative red sensitivity between Sigma's first two bins.
+    # Keep the published grid. Sprague resampling creates a negative red
+    # sensitivity between Sigma's first two bins and changes the fit weights.
     cameras[name] = {
         "start": int(msds.shape.start),
         "step": int(msds.shape.interval),
@@ -121,11 +122,10 @@ write(
             "y": rounded(cmf_values[:, 1]),
             "z": rounded(cmf_values[:, 2]),
         },
-        "cmf10": {
-            "name": "CIE 1964 10° standard observer",
-            "x": rounded(cmfs_10.values[:, 0]),
-            "y": rounded(cmfs_10.values[:, 1]),
-            "z": rounded(cmfs_10.values[:, 2]),
+        "observer1964": {
+            "start": int(cmfs_10.shape.start),
+            "step": int(cmfs_10.shape.interval),
+            "xyz": rounded(cmfs_10.values, 12),
         },
         "rgbCmf": {
             "name": "Wright & Guild 1931 2° RGB CMFs",

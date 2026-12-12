@@ -3,6 +3,7 @@ import {
   figureNav,
   figureTitle,
   linkReferences,
+  pushFigureHistory,
   stageNav,
   stageOf,
   type PlotModule,
@@ -122,11 +123,7 @@ export function mountFigures(
 
   function select(figure: FigureDef) {
     current = figure;
-    const url = new URL(location.href);
-    url.search = '';
-    url.searchParams.set('fig', figure.id);
-    // Each figure is a history entry, so Back returns to the previous one.
-    if (url.href !== location.href) history.pushState(null, '', url);
+    pushFigureHistory(figure.id);
     render();
   }
   function render() {

@@ -47,6 +47,52 @@ test('manual pointer and keyboard scrubbing takes control of every playable figu
   }
 });
 
+test('paused playback and manual selection reproduce the same wavelength and table', async ({
+  page,
+}) => {
+  const start = new Date('2026-12-12T01:00:00Z');
+  await page.clock.install({ time: start });
+  await page.goto('/?fig=cmf');
+  const canvas = page.locator('.figure-host canvas');
+  await expect(canvas).toHaveAttribute('data-painted', /\d+/);
+  await page.clock.pauseAt(new Date(start.getTime() + 60_000));
+  const play = page.locator('.play-button');
+  const slider = page.locator('#lambda');
+  const table = page.locator('.figure-readout');
+  await play.press('Enter');
+  // After the initial frame, 45 nm/s advances by 0.72 nm in 16 ms.
+  await page.clock.runFor(32);
+  await play.press('Enter');
+  await page.clock.runFor(32);
+  await expect(slider).toHaveValue('521');
+  await expect(page.locator('output[for="lambda"]')).toHaveText('521 nm');
+  await expect(table).toContainText('λ = 521 nm');
+  const paused = await table.innerText();
+  await slider.fill('530');
+  await slider.fill('521');
+  expect(await table.innerText()).toBe(paused);
+});
+
+test('the exposure label keeps the 0.05 EV step across the S-Log3 limit', async ({
+  page,
+}) => {
+  await page.goto('/?fig=transfer');
+  const slider = page.locator('#exposure');
+  const label = page.locator('output[for="exposure"]');
+  const readout = page.locator('.curve-table strong');
+  const sony = page
+    .locator('.curve-table > span')
+    .filter({ hasText: 'S-Log3' });
+  await slider.fill('5.25');
+  await expect(label).toHaveText('+5.25');
+  await expect(readout).toContainText('+5.25 档');
+  await expect(sony).toContainText('码值 1022');
+  await slider.press('ArrowRight');
+  await expect(label).toHaveText('+5.30');
+  await expect(readout).toContainText('+5.30 档');
+  await expect(sony).toContainText('公式外推');
+});
+
 test('the phone CIE legend and numeric columns stay anchored when wide-gamut primaries extend the axes', async ({
   page,
 }) => {

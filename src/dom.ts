@@ -124,8 +124,11 @@ export function slider(
     input,
     set: (n: number) => {
       input.value = String(n);
-      output.value = format(n);
+      // Range inputs clamp and snap assigned values to their own step grid.
+      const sampled = input.valueAsNumber;
+      output.value = format(sampled);
       paint();
+      return sampled;
     },
   };
 }

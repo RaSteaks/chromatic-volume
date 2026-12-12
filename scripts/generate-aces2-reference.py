@@ -6,6 +6,8 @@ Run with the pinned reference environment (see docs/COLOR-SCIENCE.md):
 
 Outputs
 -------
+src/data/aces2-rec709-100nit.json
+    Preset-specific upper-hull exponents from the OCIO gamut cusp table.
 tests/reference/aces2.json
     sRGB code values of the ACES 2.0 SDR 100 cd/m² Rec.709 output transform
     (OCIO built-in, independent C++ implementation) for the 9³ tone-mapping
@@ -33,6 +35,27 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = "ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709_2.0"
 
+# Near white the fitted gamma depends on the rounding of almost equal RGB
+# values. Keep the preset's coefficients separate from the CPU test outputs.
+# Shader extraction only reads OCIO's parameter tables; it needs no GPU.
+config = ocio.Config.CreateRaw()
+shader = ocio.GpuShaderDesc.CreateShaderDesc()
+shader.setLanguage(ocio.GPU_LANGUAGE_GLSL_4_0)
+output_processor = config.getProcessor(ocio.BuiltinTransform(OUTPUT))
+output_processor.getOptimizedGPUProcessor(ocio.OPTIMIZATION_NONE).extractGpuShaderInfo(shader)
+cusp_texture = next(t for t in shader.getTextures() if "gamut_cusp_table" in t.textureName)
+cusps = np.asarray(cusp_texture.getValues()).reshape(-1, 3)
+# OCIO pads 360 (J, M, 1/gamma) entries with one preceding and two following.
+if cusps.shape != (363, 3) or not np.array_equal(cusps[:3], cusps[-3:]):
+    raise ValueError("Unexpected ACES 2.0 cusp table layout")
+gamma_path = ROOT / "src/data/aces2-rec709-100nit.json"
+gamma_path.write_text(json.dumps({
+    "engine": f"OpenColorIO {ocio.__version__}",
+    "transform": OUTPUT,
+    "upperHullGammaInv": cusps[1:-2, 2].tolist(),
+}, separators=(",", ":"), allow_nan=False) + "\n")
+print("wrote", gamma_path)
+
 group = ocio.GroupTransform()
 group.appendTransform(
     ocio.BuiltinTransform(
@@ -42,11 +65,7 @@ group.appendTransform(
 group.appendTransform(ocio.BuiltinTransform("ACEScg_to_ACES2065-1"))
 group.appendTransform(ocio.BuiltinTransform(OUTPUT))
 group.appendTransform(ocio.BuiltinTransform("DISPLAY - CIE-XYZ-D65_to_sRGB"))
-processor = (
-    ocio.Config.CreateRaw()
-    .getProcessor(group)
-    .getOptimizedCPUProcessor(ocio.OPTIMIZATION_NONE)
-)
+processor = config.getProcessor(group).getOptimizedCPUProcessor(ocio.OPTIMIZATION_NONE)
 
 
 def srgb(rgb: list[float]) -> list[float]:
@@ -74,6 +93,9 @@ extreme_inputs = [
     [10, 0.1, 0.1],
     [0.1, 0.1, 10],
     [50, 50, 0.5],
+    # Upper-hull fit boundary from the broad and focused exposure sweeps.
+    [12.978355191676593, 7.659107390884627, 0.03379499462011025],
+    [9.6317236590289, 5.681267012220218, 0.0019954289586628354],
     [-0.05, 0.3, 0.8],
     [2, -0.1, 0.05],
     [0, 0, 0],

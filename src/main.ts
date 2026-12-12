@@ -55,6 +55,7 @@ import {
   figureTitle,
   findFigure,
   linkReferences,
+  pushFigureHistory,
   stageNav,
   stageOf,
   type StageId as PipelineStage,
@@ -782,12 +783,7 @@ function applyFigure(figure: VolumeFigure, push = false) {
   sourceSelect.value = state.source;
   densitySelect.value = String(state.density);
   chooseTarget(figure.state.target, figure);
-  if (push) {
-    const url = new URL(location.href);
-    url.search = '';
-    url.searchParams.set('fig', figure.id);
-    if (url.href !== location.href) history.pushState(null, '', url);
-  }
+  if (push) pushFigureHistory(figure.id);
 }
 /** Mark the curated figure in the list; a custom setup marks none. */
 function renderFigures() {

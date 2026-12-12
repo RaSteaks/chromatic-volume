@@ -313,7 +313,7 @@ function curveFigure<C extends Curve>(options: {
       value: exposure,
       speed: 2.2,
       bounce: true,
-      format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}`,
+      format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`,
       onChange: (v) => {
         exposure = v;
         update();
@@ -322,11 +322,7 @@ function curveFigure<C extends Curve>(options: {
     const stopProbe = probe(plot.canvas, (p) => {
       if (!p || !lastFrame) return;
       play.pause();
-      const stops = Math.min(
-        Math.max(lastFrame.ix(p.x), options.x[0]),
-        options.x[1],
-      );
-      play.set(Math.round(stops * 20) / 20);
+      play.set(lastFrame.ix(p.x));
     });
     controls.append(
       step(

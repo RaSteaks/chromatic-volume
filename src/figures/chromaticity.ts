@@ -8,10 +8,9 @@ import { XY_BOUNDARY_TOLERANCE } from '../science/chromaticity';
 import {
   blackbodyXy,
   cctDuv,
-  CMF_10,
   daylightXy,
   isotherm,
-  spectralLocus,
+  OBSERVER_1964,
   uvPrimeToXy,
   xyToUvPrime,
 } from '../science/spectral';
@@ -263,7 +262,7 @@ const fromPlane =
   (plane: Plane) =>
   (p: XY): XY =>
     plane === 'uv' ? uvPrimeToXy(p) : p;
-const locus10 = spectralLocus(CMF_10);
+const locus10 = OBSERVER_1964.xyz.map(([x, y, z]) => xyzToXy([x, y, z]));
 const fmt = (v: number, digits = 4) => v.toFixed(digits);
 
 function horseshoe({ host, controls, readout }: FigureContext) {
@@ -953,7 +952,7 @@ const figures: FigureDef[] = [
     provenance: {
       data: 'CIE 1931 2° 与 CIE 1964 10° 标准观察者（Colour Science 0.4.4）；色域基色取自各空间的 RGB→XYZ 矩阵',
       domain:
-        '2° 边界、普朗克轨迹和 CCT 积分采用 360–830 nm、1 nm 观察者。CCT 与 Duv 取 CIE 1960 uv 最近点。D65 参考点取 xy (0.3127, 0.3290)。10° 叠加采用 380–780 nm、5 nm 网格。xy 距边界约 0.00071 以内按三位小数基色的舍入量标为近边界。',
+        '2° 与 10° 光谱轨迹均采用 360–830 nm、1 nm 网格。普朗克轨迹按 2° 观察者积分，CCT 与 Duv 取 CIE 1960 uv 最近点。D65 参考点取 xy (0.3127, 0.3290)。xy 距边界约 0.00071 以内按三位小数基色的舍入量标为近边界。',
       approximation: `底色在 ${displayName} 中裁剪负线性通道、将最大通道归一为 1，再混入暗底。10° 轨迹供叠加对照，基色与 CCT 使用 2°。`,
       reference: 'CIE 15:2018；Ohno, LEUKOS 10(1), 2014',
       links: [

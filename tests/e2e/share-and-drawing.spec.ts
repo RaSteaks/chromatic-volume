@@ -11,6 +11,57 @@ async function exportPng(page: Page, name?: string) {
     .getAttribute('href'))!;
 }
 
+test('explicit display survives figure history, page changes and reloads with the same clipping counts', async ({
+  page,
+}) => {
+  await page.goto('/?fig=cie1931&display=p3');
+  const canvas = page.locator('canvas').first();
+  const display = (await canvas.getAttribute('data-display'))!;
+  const hueCount = display === 'p3' ? 'Oklab 0/41' : 'Oklab 6/41';
+  const dwgCount =
+    display === 'p3' ? '530 个目标点超出 Display P3' : '582 个目标点超出 sRGB';
+  await page.locator('.figure-link[data-figure="hue-lines"]').click();
+  await expect(page).toHaveURL('/?fig=hue-lines&display=p3');
+  await expect(page.locator('.figure-readout')).toContainText(hueCount);
+  await page.reload();
+  await expect(page.locator('.figure-readout')).toContainText(hueCount);
+
+  await page.locator('.figure-link[data-figure="ap1"]').click();
+  await expect(page).toHaveURL('/?fig=ap1&display=p3');
+  await page.locator('.figure-link[data-figure="dwg"]').click();
+  await expect(page).toHaveURL('/?fig=dwg&display=p3');
+  await expect(page.locator('.model-status')).toContainText(dwgCount);
+  await page.goBack();
+  await expect(page).toHaveURL('/?fig=ap1&display=p3');
+  await page.goForward();
+  await expect(page).toHaveURL('/?fig=dwg&display=p3');
+  await page.reload();
+  await expect(canvas).toHaveAttribute('data-display', display);
+  await expect(page.locator('.model-status')).toContainText(dwgCount);
+});
+
+test('mobile, stage and reference links carry only the explicit gamut', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?fig=cmf&display=srgb&sample=365');
+  await expect(page.locator('.figure-reference')).toHaveAttribute(
+    'href',
+    '/?fig=luther&display=srgb',
+  );
+  const picker = page.getByRole('combobox', { name: '选择图例' });
+  await picker.selectOption('optimal');
+  await expect(page).toHaveURL('/?fig=optimal&display=srgb');
+  await picker.selectOption('pointer');
+  await expect(page).toHaveURL('/?fig=pointer&display=srgb');
+  await page.getByRole('link', { name: '调色', exact: true }).click();
+  await expect(page).toHaveURL('/?fig=cie1931&display=srgb');
+  // A local sRGB preference must not become a URL override.
+  await page.goto('/?fig=cie1931');
+  await picker.selectOption('hue-lines');
+  await expect(page).toHaveURL('/?fig=hue-lines');
+});
+
 test('replaying and resharing a v1 Y′CbCr experiment keeps its target and comparison definitions', async ({
   page,
   baseURL,

@@ -116,7 +116,7 @@ it('anchors TM-30 arrows at the mean CES hue and uses bin centres for local shif
   close(arrow.test[1], -1.09604271, 1e-6);
 });
 
-it('fits only measured camera samples and uses the same wavelengths for comparisons', () => {
+it('fits the published camera samples and uses the same wavelengths for comparisons', () => {
   const sigma = CAMERAS['Sigma SDMerill (NPL)'];
   expect(sigma.step).toBe(10);
   expect(Math.min(...sigma.r)).toBeGreaterThan(0);

@@ -1,3 +1,4 @@
+import { displayOverride } from './display';
 import { el, icon } from './dom';
 
 /**
@@ -163,7 +164,18 @@ export const findFigure = (id: string | null) =>
   catalogue.find((figure) => figure.id === id);
 export const stageOf = (id: StageId) => stages.find((s) => s.id === id)!;
 export const figureTitle = (id: string) => findFigure(id)?.title ?? id;
-export const figureHref = (id: string) => `/?fig=${encodeURIComponent(id)}`;
+export function figureHref(id: string) {
+  const params = new URLSearchParams({ fig: id });
+  // Carry the requested gamut even when this device needs to fall back to sRGB.
+  // Automatic display selection and workbench-only settings stay local.
+  if (displayOverride) params.set('display', displayOverride);
+  return `/?${params}`;
+}
+export function pushFigureHistory(id: string) {
+  const url = new URL(figureHref(id), location.origin);
+  url.hash = location.hash;
+  if (url.href !== location.href) history.pushState(null, '', url);
+}
 
 /** Old `?view=<tab>` links without a figure open that tab's first figure. */
 const legacyViews: Record<string, string> = {
