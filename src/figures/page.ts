@@ -1,14 +1,15 @@
 import { el } from '../dom';
 import {
+  figureHref,
   figureNav,
   figureTitle,
-  linkReferences,
+  findFigure,
   pushFigureHistory,
-  stageNav,
   stageOf,
   type PlotModule,
   type StageId,
 } from '../shell';
+import { renderHighlight } from './highlight';
 
 export interface FigureContext {
   /** Drawing area; figures append their own canvas(es). */
@@ -36,6 +37,17 @@ const gradeTitles: Record<FigureGrade, string> = {
   illustrative: '构造数据或简化算法，只说明机制',
 };
 export interface Provenance {
+  /** Evidence is visible on the closed disclosure, separate from model grade. */
+  method:
+    | '独立数值对照'
+    | '数值抽查'
+    | '性质验证'
+    | '模型对照'
+    | '实验数据重绘'
+    | '教学近似'
+    | '视觉示意';
+  /** Evidence for this particular reading, or the limits of a demonstration. */
+  verification: string;
   /** Datasets and their origin. */
   data?: string;
   /** Observer, illuminant, adaptation, encoding domain. */
@@ -47,6 +59,7 @@ export interface Provenance {
   links?: { label: string; href: string }[];
 }
 const provenanceLabels = [
+  ['verification', '验证范围'],
   ['data', '数据源'],
   ['domain', '计算域'],
   ['approximation', '近似'],
@@ -60,42 +73,31 @@ export interface FigureDef {
   /** How to read the drawing: what the marks, positions and colours stand for. */
   reading: string;
   grade: FigureGrade;
-  /** The non-obvious result; live numbers belong in the readout. */
+  /** Lead with the finding and any links. Later sentences expand on demand. */
   highlight: string;
   provenance: Provenance;
   mount(context: FigureContext): () => void;
 }
 export type FigureGroup = { figures: FigureDef[] };
 
-const loaders: Record<PlotModule, () => Promise<FigureGroup[]>> = {
-  transform: () => import('./transform').then((m) => m.groups),
-  chromaticity: () => import('./chromaticity').then((m) => m.groups),
-  spectrum: () => import('./spectrum').then((m) => m.groups),
-  curves: () => import('./curves').then((m) => m.groups),
-  pixels: () => import('./pixels').then((m) => m.groups),
-  perception: () => import('./perception').then((m) => m.groups),
+const loaders: Record<PlotModule, () => Promise<{ groups: FigureGroup[] }>> = {
+  transform: () => import('./transform'),
+  chromaticity: () => import('./chromaticity'),
+  spectrum: () => import('./spectrum'),
+  curves: () => import('./curves'),
+  pixels: () => import('./pixels'),
+  perception: () => import('./perception'),
 };
 
-/**
- * Load every figure module a stage draws on; separate so the caller can bound
- * it with a timeout. Volume figures are not included: they live in the workbench.
- */
-export async function loadFigures(stage: StageId) {
-  const modules = [
-    ...new Set(
-      stageOf(stage)
-        .groups.flatMap((group) => group.figures)
-        .map((entry) => entry.module)
-        .filter((module): module is PlotModule => module !== 'volume'),
-    ),
-  ];
-  const groups = await Promise.all(modules.map((module) => loaders[module]()));
-  return new Map(
-    groups
-      .flat()
-      .flatMap((group) => group.figures)
-      .map((figure) => [figure.id, figure]),
-  );
+/** Keep definitions from visited modules for synchronous back/forward navigation. */
+export async function loadFigures(
+  module: PlotModule,
+  figures = new Map<string, FigureDef>(),
+) {
+  const { groups } = await loaders[module]();
+  for (const group of groups)
+    for (const figure of group.figures) figures.set(figure.id, figure);
+  return figures;
 }
 export function mountFigures(
   stage: StageId,
@@ -106,11 +108,7 @@ export function mountFigures(
   let current = figures.get(initial)!;
   let unmount: (() => void) | null = null;
 
-  const nav = figureNav(
-    stage,
-    (entry) => figures.has(entry.id),
-    (id) => select(figures.get(id)!),
-  );
+  const nav = figureNav(stage, (entry) => entry.module !== 'volume', select);
   const title = el('h1', {});
   const titleGrade = el('span', { class: 'figure-title-grade' });
   const conditions = el('p', { class: 'figure-conditions' });
@@ -118,12 +116,42 @@ export function mountFigures(
   const host = el('div', { class: 'figure-host' });
   const controls = el('div', { class: 'figure-controls' });
   const readout = el('div', { class: 'figure-readout' });
-  const highlight = el('p', { class: 'figure-highlight' });
+  const highlight = el('div', { class: 'figure-highlight' });
+  const sourceSummary = el('summary', {});
   const provenance = el('dl', { class: 'figure-provenance' });
 
-  function select(figure: FigureDef) {
-    current = figure;
-    pushFigureHistory(figure.id);
+  let pending: number | undefined;
+  function cancelSelection() {
+    if (pending === undefined) return;
+    window.clearTimeout(pending);
+    pending = undefined;
+    host.removeAttribute('aria-busy');
+  }
+  async function select(id: string) {
+    cancelSelection();
+    const entry = findFigure(id)!;
+    if (!figures.has(id) && entry.module !== 'volume') {
+      // Keep the current figure usable while loading. A failed or stalled
+      // import retries through the normal page with its recovery actions.
+      const openPage = () => {
+        cancelSelection();
+        location.assign(figureHref(id) + location.hash);
+      };
+      host.setAttribute('aria-busy', 'true');
+      const timer = window.setTimeout(openPage, 12000);
+      pending = timer;
+      try {
+        await loadFigures(entry.module, figures);
+      } catch {
+        if (pending === timer) openPage();
+        return;
+      }
+      // A late import may populate the cache, but a newer selection wins.
+      if (pending !== timer) return;
+      cancelSelection();
+    }
+    current = figures.get(id)!;
+    pushFigureHistory(id);
     render();
   }
   function render() {
@@ -136,8 +164,8 @@ export function mountFigures(
     titleGrade.replaceChildren(gradeTag(current.grade));
     conditions.textContent = current.conditions;
     reading.textContent = current.reading;
-    highlight.textContent = current.highlight;
-    linkReferences(highlight);
+    renderHighlight(highlight, current.highlight);
+    sourceSummary.textContent = `来源与近似 · ${current.provenance.method}`;
     provenance.replaceChildren(
       ...provenanceLabels.flatMap(([key, label]) =>
         current.provenance[key]
@@ -178,7 +206,7 @@ export function mountFigures(
       el(
         'section',
         { class: 'lab figure-lab', 'aria-label': stageOf(stage).name },
-        stageNav(stage, nav.mobile),
+        nav.header,
         el(
           'div',
           { class: 'figure-workspace' },
@@ -208,7 +236,12 @@ export function mountFigures(
               { class: 'inspector-content' },
               highlight,
               readout,
-              sourceDetails(provenance),
+              el(
+                'details',
+                { class: 'source-details' },
+                sourceSummary,
+                provenance,
+              ),
             ),
           ),
         ),
@@ -217,6 +250,7 @@ export function mountFigures(
   );
   render();
   window.addEventListener('popstate', () => {
+    cancelSelection();
     const figure = figures.get(
       new URLSearchParams(location.search).get('fig') ?? '',
     );
@@ -228,6 +262,7 @@ export function mountFigures(
     }
   });
   window.addEventListener('pagehide', (event) => {
+    cancelSelection();
     // A history-cache restore resumes this same figure, including its observers and controls.
     if (!event.persisted) unmount?.();
   });
@@ -238,14 +273,5 @@ export function gradeTag(grade: FigureGrade) {
     'span',
     { class: 'figure-grade', 'data-grade': grade, title: gradeTitles[grade] },
     gradeNames[grade],
-  );
-}
-/** Data sources, domain and approximations stay one click away. */
-export function sourceDetails(...children: Node[]) {
-  return el(
-    'details',
-    { class: 'source-details' },
-    el('summary', {}, '来源与近似'),
-    ...children,
   );
 }

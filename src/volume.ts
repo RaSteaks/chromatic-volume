@@ -16,7 +16,10 @@ export interface VolumeData {
     labels: string[];
   };
   positions: Vec3[];
+  /** Replace the array when colours change so camera frames can reuse display styles. */
   colors: Vec3[];
+  /** Keep the lattice indices stable for picking, A/B and both vector ends. */
+  visible?: boolean[];
   /** Omit axes for a geometric transition between coordinate systems. */
   axes?: [string, string, string];
   cube: boolean;
@@ -47,6 +50,7 @@ interface Projected {
   z: number;
   index: number;
 }
+type Project = (point: Vec3, reuse?: Projected) => Projected;
 const cubeCorners: Vec3[] = [
   [-0.5, -0.5, -0.5],
   [0.5, -0.5, -0.5],
@@ -70,6 +74,9 @@ export class VolumeView {
   private unbindPointer?: () => void;
   private observer?: ResizeObserver;
   private sprites = new Map<string, HTMLCanvasElement>();
+  private colors?: Vec3[];
+  private flat = true;
+  private styles: (string | HTMLCanvasElement)[] = [];
 
   constructor(
     public canvas: HTMLCanvasElement,
@@ -98,7 +105,7 @@ export class VolumeView {
     this.observer = new ResizeObserver(() => {
       this.width = canvas.clientWidth;
       this.height = canvas.clientHeight;
-      // Short mobile panels reserve space above and below the rotated RGB cube.
+      // Workbench panels reserve vertical space for the rotated RGB cube.
       this.heightScale =
         parseFloat(
           getComputedStyle(canvas).getPropertyValue('--volume-height-scale'),
@@ -124,9 +131,13 @@ export class VolumeView {
         const distance = (p: Projected) => Math.hypot(p.x - x, p.y - y);
         // Points are drawn back to front, so the frontmost disc covering the
         // pointer is the dot the user sees there.
-        let point = [...this.points]
-          .reverse()
-          .find((p) => distance(p) <= this.radius);
+        let point: Projected | undefined;
+        for (let i = this.points.length - 1; i >= 0; i--) {
+          if (distance(this.points[i]) <= this.radius) {
+            point = this.points[i];
+            break;
+          }
+        }
         // Between dots (small dots, touch), take the nearest one within reach.
         if (!point) {
           let reach = 12;
@@ -205,19 +216,21 @@ export class VolumeView {
   private get projectionScale() {
     return Math.min(this.width * 0.58, this.height * this.heightScale);
   }
-  private project([x, y, z]: Vec3, zoom = this.state.zoom): Projected {
+  private projector(zoom = this.state.zoom): Project {
     const cy = Math.cos(this.state.yaw),
       sy = Math.sin(this.state.yaw);
     const cp = Math.cos(this.state.pitch),
       sp = Math.sin(this.state.pitch);
-    const horizontal = x * cy - z * sy;
-    const depth = x * sy + z * cy;
     const scale = this.projectionScale * zoom;
-    return {
-      x: this.width / 2 + horizontal * scale,
-      y: this.height / 2 - (y * cp - depth * sp) * scale - 4,
-      z: y * sp + depth * cp,
-      index: 0,
+    const centerX = this.width / 2;
+    const centerY = this.height / 2;
+    return ([x, y, z], point = { x: 0, y: 0, z: 0, index: 0 }) => {
+      const horizontal = x * cy - z * sy;
+      const depth = x * sy + z * cy;
+      point.x = centerX + horizontal * scale;
+      point.y = centerY - (y * cp - depth * sp) * scale - 4;
+      point.z = y * sp + depth * cp;
+      return point;
     };
   }
   private get unitRadius() {
@@ -229,17 +242,21 @@ export class VolumeView {
   /** Zoom bound for this camera orientation. A paired view takes the smaller bound once for both panels. */
   fitZoom(data: VolumeData) {
     if (!this.width || !this.height) return MAX_ZOOM;
+    const project = this.projector(1);
     let maxX = 0,
       maxY = 0;
     const include = (point: Vec3) => {
-      const p = this.project(point, 1);
+      const p = project(point);
       if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
       maxX = Math.max(maxX, Math.abs(p.x - this.width / 2));
       maxY = Math.max(maxY, Math.abs(p.y - (this.height / 2 - 4)));
     };
-    data.positions.forEach(include);
+    const includeVisible = (point: Vec3, i: number) => {
+      if (data.visible?.[i] !== false) include(point);
+    };
+    data.positions.forEach(includeVisible);
     data.lines?.forEach((line) => line.points.forEach(include));
-    if (this.state.vectors) data.origins?.forEach(include);
+    if (this.state.vectors) data.origins?.forEach(includeVisible);
     if (this.state.axes && data.cube) cubeCorners.forEach(include);
     if (this.state.axes && data.guides) {
       include(data.guides.origin);
@@ -251,16 +268,11 @@ export class VolumeView {
       (this.height / 2 - 4 - pad) / (maxY + this.unitRadius),
     );
   }
-  private line(start: Vec3, end: Vec3, color: string) {
-    const p = this.project(start),
-      q = this.project(end);
-    this.context.beginPath();
-    this.context.moveTo(p.x, p.y);
-    this.context.lineTo(q.x, q.y);
-    this.context.strokeStyle = color;
-    this.context.stroke();
-  }
-  draw(data: VolumeData, selected: number | null) {
+  draw(
+    data: VolumeData,
+    selected: number | null,
+    pinned: number | null = null,
+  ) {
     if (!this.width || !this.height) return;
     if (data.guides || !data.axes) {
       let description = '坐标过渡示意，当前没有数值轴';
@@ -272,6 +284,16 @@ export class VolumeView {
         this.canvas.setAttribute('aria-description', description);
     }
     const ctx = this.context;
+    const project = this.projector();
+    const line = (start: Vec3, end: Vec3, color: string) => {
+      const p = project(start);
+      const q = project(end);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
+      ctx.strokeStyle = color;
+      ctx.stroke();
+    };
     // Resize and repaint atomically: changing the bitmap size clears it immediately.
     // Doing this in ResizeObserver would expose an empty frame before the next RAF.
     const ratio = this.observer ? Math.min(window.devicePixelRatio || 1, 2) : 1;
@@ -289,12 +311,12 @@ export class VolumeView {
     // Both views share camera and plot units; model-specific axis scaling is explicit in the inspector.
     if (data.axes) {
       for (let n = 0; n <= 8; n++) {
-        this.line(
+        line(
           [n / 8 - 0.5, -0.62, -0.5],
           [n / 8 - 0.5, -0.62, 0.5],
           '#ffffff07',
         );
-        this.line(
+        line(
           [-0.5, -0.62, n / 8 - 0.5],
           [0.5, -0.62, n / 8 - 0.5],
           '#ffffff07',
@@ -321,7 +343,7 @@ export class VolumeView {
         ];
         ctx.setLineDash([3, 5]);
         edges.forEach(([a, b]) =>
-          this.line(cubeCorners[a], cubeCorners[b], '#ffffff18'),
+          line(cubeCorners[a], cubeCorners[b], '#ffffff18'),
         );
         ctx.setLineDash([]);
       }
@@ -341,7 +363,7 @@ export class VolumeView {
               [0, -0.55, 0.6],
             ]);
       ends.forEach((end, i) => {
-        this.line(origin, end, ['#c96e6c80', '#7fb59080', '#7b94d080'][i]);
+        line(origin, end, ['#c96e6c80', '#7fb59080', '#7b94d080'][i]);
         axisLabels.push({
           point: end,
           text: data.guides?.labels[i] ?? axes[i],
@@ -358,84 +380,97 @@ export class VolumeView {
     }
     if (this.state.vectors && data.origins) {
       ctx.lineWidth = 0.6;
-      data.origins.forEach((point, i) =>
-        this.line(point, data.positions[i], '#b9a5fa35'),
-      );
+      data.origins.forEach((point, i) => {
+        if (data.visible?.[i] !== false)
+          line(point, data.positions[i], '#b9a5fa35');
+      });
     }
     const lines = data.lines ?? [];
-    this.drawLines(data.linesBehind ? lines.filter((l) => !l.front) : []);
-    this.points = data.positions
-      .map((point, index) => ({ ...this.project(point), index }))
-      .sort((a, b) => a.z - b.z);
+    if (data.linesBehind)
+      this.drawLines(
+        lines.filter((l) => !l.front),
+        project,
+      );
+    // Refill in lattice order before the stable sort, including after a mask
+    // change. Equal-depth points then keep their drawing and picking order.
+    let count = 0;
+    data.positions.forEach((point, index) => {
+      if (data.visible?.[index] === false) return;
+      const projected = project(point, this.points[count]);
+      projected.index = index;
+      this.points[count++] = projected;
+    });
+    this.points.length = count;
+    this.points.sort((a, b) => a.z - b.z);
     const radius =
       data.radius ?? Math.max(1, this.unitRadius * this.state.zoom);
     this.radius = radius;
-    // Cache shaded sprites. The cache is bounded across parameter drags and needs no GPU.
-    if (this.sprites.size > 6000) this.sprites.clear();
+    if (this.colors !== data.colors || this.flat !== this.state.flatColors) {
+      this.colors = data.colors;
+      this.flat = this.state.flatColors;
+      this.styles = [];
+      if (this.sprites.size > 6000) this.sprites.clear();
+    }
     for (const p of this.points) {
-      const rgb = data.colors[p.index];
-      // 8-bit channels in the display space: the drawn colour and the sprite key.
-      const channels = displayChannels(rgb);
-      const key = channels.join(',');
-      if (this.state.flatColors) {
-        ctx.fillStyle = channelsCss(channels);
+      // Index by the original sample, not its position in the sorted view.
+      const style = (this.styles[p.index] ??= this.flat
+        ? cssColor(data.colors[p.index])
+        : this.sprite(data.colors[p.index]));
+      if (typeof style === 'string') {
+        ctx.fillStyle = style;
         ctx.beginPath();
         ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
         ctx.fill();
         continue;
       }
 
-      let sprite = this.sprites.get(key);
-      if (!sprite) {
-        sprite = document.createElement('canvas');
-        sprite.width = 32;
-        sprite.height = 32;
-        const sphere = sprite.getContext('2d', canvasSettings)!;
-        const gradient = sphere.createRadialGradient(11, 9, 1, 16, 16, 15);
-        gradient.addColorStop(
-          0,
-          channelsCss(channels.map((v) => Math.round(v + (255 - v) * 0.27))),
-        );
-        gradient.addColorStop(0.4, channelsCss(channels));
-        gradient.addColorStop(
-          1,
-          channelsCss(channels.map((v) => Math.round(v * 0.38 + 3))),
-        );
-        sphere.fillStyle = gradient;
-        sphere.beginPath();
-        sphere.arc(16, 16, 15, 0, Math.PI * 2);
-        sphere.fill();
-        sphere.strokeStyle = '#ffffff22';
-        sphere.lineWidth = 0.7;
-        sphere.stroke();
-        this.sprites.set(key, sprite);
-      }
-      ctx.drawImage(sprite, p.x - radius, p.y - radius, radius * 2, radius * 2);
+      ctx.drawImage(style, p.x - radius, p.y - radius, radius * 2, radius * 2);
     }
-    this.drawLines(data.linesBehind ? lines.filter((l) => l.front) : lines);
-    if (selected !== null) {
-      const point = this.points.find((p) => p.index === selected);
-      if (point) {
-        ctx.strokeStyle = '#f3edff';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        // The selection halo is an annotation, not the sample position. Align it
-        // to device pixels to avoid asymmetric stroke antialiasing between canvases.
-        ctx.arc(
-          Math.round(point.x * ratio) / ratio,
-          Math.round(point.y * ratio) / ratio,
-          Math.round((radius + 4) * ratio) / ratio,
+    this.drawLines(
+      data.linesBehind ? lines.filter((l) => l.front) : lines,
+      project,
+    );
+    for (const [index, tag] of [
+      [pinned, 'A'],
+      [selected, pinned === null ? '' : 'B'],
+    ] as const) {
+      if (index === null) continue;
+      const point = this.points.find((p) => p.index === index);
+      if (!point) continue;
+      // A square and a circle remain distinguishable even on coincident samples.
+      const x = Math.round(point.x * ratio) / ratio;
+      const y = Math.round(point.y * ratio) / ratio;
+      const r = Math.round((radius + 4) * ratio) / ratio;
+      ctx.beginPath();
+      if (tag === 'A') ctx.rect(x - r - 2, y - r - 2, 2 * r + 4, 2 * r + 4);
+      else ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = '#161616c0';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.strokeStyle = '#f3edff';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      if (tag) {
+        const left = clamp(
+          x + (tag === 'A' ? -r - 18 : r + 4),
           0,
-          Math.PI * 2,
+          this.width - 14,
         );
-        ctx.stroke();
+        const top = clamp(y - 8, 0, this.height - 16);
+        if (x < -r || x > this.width + r || y < -r || y > this.height + r)
+          continue;
+        ctx.fillStyle = '#161616';
+        ctx.fillRect(left, top, 14, 16);
+        ctx.fillStyle = '#efefef';
+        ctx.font = '600 12px ui-monospace, monospace';
+        ctx.fillText(tag, left + 3, top + 12);
       }
     }
     // Numeric endpoints often coincide with sampled black, white or primaries.
     // Draw labels last with a backing so points cannot hide the actual scale.
-    ctx.font = '11px ui-monospace, monospace';
+    ctx.font = '12px ui-monospace, monospace';
     for (const label of axisLabels) {
-      const point = this.project(label.point);
+      const point = project(label.point);
       if (
         point.x < 0 ||
         point.x > this.width ||
@@ -460,14 +495,46 @@ export class VolumeView {
       ctx.fillStyle = label.color;
       ctx.fillText(label.text, x, y);
     }
-    this.canvas.dataset.points = String(data.positions.length);
-    this.canvas.dataset.camera = `${this.state.yaw.toFixed(3)},${this.state.pitch.toFixed(3)},${this.state.zoom.toFixed(3)}`;
+    if (this.canvas.dataset.points !== String(count))
+      this.canvas.dataset.points = String(count);
+    const camera = `${this.state.yaw.toFixed(3)},${this.state.pitch.toFixed(3)},${this.state.zoom.toFixed(3)}`;
+    if (this.canvas.dataset.camera !== camera)
+      this.canvas.dataset.camera = camera;
   }
-  private drawLines(lines: NonNullable<VolumeData['lines']>) {
+  private sprite(rgb: Vec3) {
+    const channels = displayChannels(rgb);
+    const key = channels.join(',');
+    const cached = this.sprites.get(key);
+    if (cached) return cached;
+    const sprite = document.createElement('canvas');
+    sprite.width = 32;
+    sprite.height = 32;
+    const sphere = sprite.getContext('2d', canvasSettings)!;
+    const gradient = sphere.createRadialGradient(11, 9, 1, 16, 16, 15);
+    gradient.addColorStop(
+      0,
+      channelsCss(channels.map((v) => Math.round(v + (255 - v) * 0.27))),
+    );
+    gradient.addColorStop(0.4, channelsCss(channels));
+    gradient.addColorStop(
+      1,
+      channelsCss(channels.map((v) => Math.round(v * 0.38 + 3))),
+    );
+    sphere.fillStyle = gradient;
+    sphere.beginPath();
+    sphere.arc(16, 16, 15, 0, Math.PI * 2);
+    sphere.fill();
+    sphere.strokeStyle = '#ffffff22';
+    sphere.lineWidth = 0.7;
+    sphere.stroke();
+    this.sprites.set(key, sprite);
+    return sprite;
+  }
+  private drawLines(lines: NonNullable<VolumeData['lines']>, project: Project) {
     const ctx = this.context;
     for (const line of lines) {
       if (line.points.length < 2) continue;
-      const projected = line.points.map((point) => this.project(point));
+      const projected = line.points.map((point) => project(point));
       ctx.lineWidth = line.width;
       ctx.lineJoin = 'round';
       if (line.segmentColors) {

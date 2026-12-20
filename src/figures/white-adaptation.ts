@@ -7,6 +7,7 @@ import {
   axes,
   createCanvas,
   css,
+  formatReadout,
   frame,
   INK,
   label,
@@ -23,8 +24,11 @@ export const whiteAdaptation: FigureDef = {
   reading:
     '方块和圆圈是同一输入的两种 D50 解读。图上每格 5 个 a* 或 b* 单位，视窗跟随样本平移。下方三块色样送到同一显示空间。',
   highlight:
-    '先选 18% 中性灰。保留原 XYZ 数字、只替换参考白，灰块会偏色。按 Bradford 转换时，灰块在 D50 下仍落在中性轴。换为红色可观察彩色样本的位移。',
+    '对 18% 中性灰做 Bradford 适配，灰块在 D50 下仍落在中性轴。直接用 D50 白点解读原来的 XYZ 数值，灰块会偏色。换为 Rec.709 红，观察彩色样本的位移。',
   provenance: {
+    method: '数值抽查',
+    verification:
+      '两种 D50 解读按 CIEDE2000 计算，18% 中性灰相差 8.903，Rec.709 红相差 2.603。另核对灰块适配前后的显示码值。',
     data: '中性灰取三个线性 RGB 通道均为 0.18，白色为 1，红色取 Rec.709 红基色。',
     domain:
       'D65 xy (0.3127, 0.3290)，D50 xy (0.3457, 0.3585)。两种结果均在 D50 CIELAB 计算，ΔE₀₀ 使用完整 L*、a*、b* 三个分量。',
@@ -133,9 +137,7 @@ export const whiteAdaptation: FigureDef = {
             ]),
             ...labLabels.map((name, i) => [
               name,
-              ...sample.values.map((v) =>
-                (Math.abs(v.lab[i]) < 0.0005 ? 0 : v.lab[i]).toFixed(3),
-              ),
+              ...sample.values.map((v) => formatReadout(v.lab[i], 3)),
             ]),
           ],
         ),

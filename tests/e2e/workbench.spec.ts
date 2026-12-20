@@ -223,6 +223,211 @@ test('custom stages alter output, bypass and zero strength restore it', async ({
     .poll(async () => (await image(page, 0)) === (await image(page, 1)))
     .toBe(true);
 });
+test('Look edits refresh both filtered panels and keep pinned lattice indices', async ({
+  page,
+}) => {
+  await ready(page);
+  await page.locator('#density').selectOption('13');
+  await page.locator('#target').selectOption('stages');
+  await page.locator('#preserve').uncheck();
+  await changeRange(page, 'param-redGreen', '1.5');
+  await page.locator('#pin-sample').click();
+  await page.locator('.sample-chip[aria-label="绿"]').click();
+  await page.locator('#isolation').selectOption('display');
+  const panels = page.locator('.volume-panel canvas');
+  const count = () =>
+    panels.evaluateAll((items) =>
+      items.map((item) => Number(item.getAttribute('data-points'))),
+    );
+  // With red–green scaled by 1.5, 68 of the 169 R/G pairs clip on each blue layer.
+  await expect.poll(count).toEqual([884, 884]);
+  const left = await image(page, 0);
+  const right = await image(page, 1);
+  expect(left === right).toBe(false);
+
+  await changeRange(page, 'strength', '0');
+  await expect.poll(count).toEqual([0, 0]);
+  await expect(page.locator('#hidden-points')).toContainText('#2029、#157');
+  await changeRange(page, 'strength', '1');
+  await expect.poll(count).toEqual([884, 884]);
+  expect((await image(page, 0)) === left).toBe(true);
+  expect((await image(page, 1)) === right).toBe(true);
+
+  await changeRange(page, 'param-redGreen', '1');
+  await expect.poll(count).toEqual([0, 0]);
+  await page.locator('#isolation').selectOption('all');
+  await expect.poll(count).toEqual([2197, 2197]);
+  await expect(page.locator('#hidden-points')).toBeHidden();
+  expect((await image(page, 0)) === (await image(page, 1))).toBe(true);
+});
+
+test('a mixed LUT updates its endpoint when replacing or reinterpreting the file', async ({
+  page,
+}) => {
+  await ready(page);
+  await page.locator('#target').selectOption('lut');
+  await expect(page.locator('.model-inspector')).not.toContainText('null');
+  for (const side of ['输入', '输出']) {
+    await page
+      .getByLabel(`LUT ${side}色域`, { exact: true })
+      .selectOption('srgb-linear');
+    await page
+      .getByLabel(`LUT ${side} Gamma`, { exact: true })
+      .selectOption('linear');
+  }
+  const load = async (name: string, row: string) => {
+    await page.locator('#lut-file').setInputFiles({
+      name,
+      mimeType: 'text/plain',
+      buffer: Buffer.from(['LUT_3D_SIZE 2', ...Array(8).fill(row)].join('\n')),
+    });
+    await expect(page.locator('.geometry-note')).toContainText(name);
+  };
+  await page.locator('.sample-chip[aria-label="黑"]').click();
+  await changeRange(page, 'strength', '0.5');
+  await load('red.cube', '0.5 0 0');
+  const swatch = page.locator('.flat-swatch').last();
+  const raw = page.locator('#coordinate-values dd');
+  // Half of 0.5 linear light gives sRGB code 137 on the black sample.
+  await expect(swatch).toHaveCSS('background-color', 'rgb(137, 0, 0)');
+  await page.locator('#lut-diagnostics > summary').click();
+  await expect(page.locator('#lut-diagnostics')).toContainText(
+    '原表每通道 8 个节点',
+  );
+  await load('green.cube', '0 0.5 0');
+  await expect(swatch).toHaveCSS('background-color', 'rgb(0, 137, 0)');
+  const gamma = page.getByLabel('LUT 输出 Gamma', { exact: true });
+  await gamma.selectOption('gamma22');
+  await expect(swatch).toHaveCSS('background-color', 'rgb(0, 93, 0)');
+  await changeRange(page, 'strength', '0');
+  await expect(swatch).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(raw).toHaveText(['0.0000', '0.5000', '0.0000']);
+  await gamma.selectOption('');
+  await expect(page.locator('.empty-target')).toBeVisible();
+  await expect(raw).toHaveText(['—', '—', '—']);
+  await changeRange(page, 'strength', '1');
+  await expect(raw).toHaveText(['—', '—', '—']);
+  await gamma.selectOption('linear');
+  await expect(swatch).toHaveCSS('background-color', 'rgb(0, 188, 0)');
+  await load('black.cube', '0 0 0');
+  await gamma.selectOption('bt1886');
+  // Black level 1 at white levels 100 and 200 produces Y=0.01 and 0.005.
+  await changeRange(page, 'lutOutput-black', '1');
+  await expect(swatch).toHaveCSS('background-color', 'rgb(25, 25, 25)');
+  await changeRange(page, 'lutOutput-white', '200');
+  await expect(swatch).toHaveCSS('background-color', 'rgb(16, 16, 16)');
+  await expect(raw).toHaveText(['0.0000', '0.0000', '0.0000']);
+  await changeRange(page, 'strength', '0');
+  await expect(swatch).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+});
+
+test('a slice through the current sample keeps its precise plane across edits and replay', async ({
+  page,
+}) => {
+  await ready(page);
+  await page.locator('.sample-chip[aria-label="蓝"]').click();
+  const through = page.getByRole('button', { name: '取当前源色' });
+  const status = page.locator('.section-controls [role="status"]');
+  const hue = page.locator('#slice-h');
+  const lightness = page.locator('#slice-l');
+  await page.locator('#slice-mode').selectOption('hue');
+  await through.click();
+  await expect(status).toContainText('源 0.3132 / 输出 0.3132');
+  // The slice shortens both panels. Green and magenta occupy the highest
+  // and lowest corners of the default sRGB projection.
+  const source = page.locator('.volume-panel canvas').first();
+  await expect
+    .poll(() =>
+      source.evaluate((canvas: HTMLCanvasElement) => {
+        const pixels = canvas
+          .getContext('2d')!
+          .getImageData(0, 0, canvas.width, canvas.height).data;
+        let green = 0,
+          magenta = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i] === 0 && pixels[i + 1] === 255 && pixels[i + 2] === 0)
+            green++;
+          if (pixels[i] === 255 && pixels[i + 1] === 0 && pixels[i + 2] === 255)
+            magenta++;
+        }
+        return Math.min(green, magenta);
+      }),
+    )
+    .toBeGreaterThan(4);
+  expect(Number(await hue.inputValue())).toBeCloseTo(264.052022616, 8);
+  await hue.press('ArrowLeft');
+  expect(Number(await hue.inputValue())).toBeCloseTo(263.052022616, 8);
+  await page.locator('#slice-mode').selectOption('lightness');
+  await through.click();
+  expect(Number(await lightness.inputValue())).toBeCloseTo(0.452013718, 8);
+  await lightness.press('ArrowRight');
+  expect(Number(await lightness.inputValue())).toBeCloseTo(0.453013718, 8);
+  await page.locator('#density').selectOption('13');
+  await page.locator('#sample-index').fill('1241');
+  await page.locator('#sample-index').press('Tab');
+  await page.locator('#slice-mode').selectOption('hue');
+  await through.click();
+  await page.getByRole('button', { name: '导出', exact: true }).click();
+  const link = await page.locator('.download-dialog a').getAttribute('href');
+  await page.goto(link!);
+  await expect(hue).toBeVisible();
+  expect(Number(await hue.inputValue())).toBeCloseTo(359.169416398, 8);
+  await page.locator('#slice-mode').selectOption('lightness');
+  expect(Number(await lightness.inputValue())).toBeCloseTo(0.453013718, 8);
+});
+
+test('a pending LUT cannot overwrite a newer choice after the inspector remounts', async ({
+  page,
+}) => {
+  await ready(page);
+  await page.locator('#target').selectOption('lut');
+  // Hold only this file's read. The real parser and hashing still run.
+  const resume = await page
+    .locator('#lut-file')
+    .evaluateHandle((input: HTMLInputElement) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(
+        new File(
+          [['LUT_3D_SIZE 2', ...Array(8).fill('1 0 0')].join('\n')],
+          'older.cube',
+        ),
+      );
+      input.files = transfer.files;
+      const file = input.files[0];
+      const read = file.arrayBuffer.bind(file);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      file.arrayBuffer = async () => {
+        await gate;
+        return read();
+      };
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      return release;
+    });
+  await page
+    .getByLabel('LUT 输出 Gamma', { exact: true })
+    .selectOption('linear');
+  await expect(page.locator('.lut-feedback')).toContainText('正在读取');
+  await page.locator('#lut-file').setInputFiles({
+    name: 'newer.cube',
+    mimeType: 'text/plain',
+    buffer: Buffer.from(
+      ['LUT_3D_SIZE 2', ...Array(8).fill('0 1 0')].join('\n'),
+    ),
+  });
+  await expect(page.locator('.geometry-note')).toContainText('newer.cube');
+  await resume.evaluate(async (release) => {
+    release();
+    await new Promise<void>((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done())),
+    );
+  });
+  await resume.dispose();
+  await expect(page.locator('.geometry-note')).toContainText('newer.cube');
+});
+
 test('LUT loading has empty, error and successful target states', async ({
   page,
 }) => {

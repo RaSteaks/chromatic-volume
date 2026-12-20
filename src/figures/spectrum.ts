@@ -1,7 +1,7 @@
 import { displayName } from '../display';
 import Color from 'colorjs.io';
 import tm30 from '../data/tm30.json' with { type: 'json' };
-import { el, slider, toggle } from '../dom';
+import { button, el, slider, toggle } from '../dom';
 import type { Vec3 } from '../model';
 import {
   bradford,
@@ -29,7 +29,6 @@ import {
   WAVELENGTHS,
   xyToUvPrime,
 } from '../science/spectral';
-import '../targets';
 import type { FigureContext, FigureDef, FigureGroup } from './page';
 import {
   axes,
@@ -37,6 +36,7 @@ import {
   createCanvas,
   css,
   displayRgb,
+  formatReadout,
   frame,
   INK,
   label,
@@ -248,8 +248,8 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
           kind === 'xyz' && showTen ? ['', '2°', '10°'] : ['', '值'],
           curves.map((c, i) =>
             kind === 'xyz' && showTen
-              ? [c.name, values[i].toFixed(5), tenValues[i].toFixed(5)]
-              : [c.name, values[i].toFixed(5)],
+              ? [c.name, formatReadout(values[i], 5), tenValues[i].toFixed(5)]
+              : [c.name, formatReadout(values[i], 5)],
           ),
           kind === 'rgb' ? 8 : undefined,
         ),
@@ -322,7 +322,9 @@ const WIEN = 2.897771955e6;
 const locus = spectralLocus();
 function blackbody({ host, controls, readout }: FigureContext) {
   let temperature = 3000;
-  const reference = [2000, 3000, 4000, 5500, 6500, 10000];
+  const reference = [2000, 3000, 4000, 5500, 6500, 10000].map((t) =>
+    series(blackbodySpd(t)),
+  );
   const info = el('div', { class: 'readout-list' });
   readout.append(info);
   const planck = Array.from({ length: 80 }, (_, i) =>
@@ -343,8 +345,7 @@ function blackbody({ host, controls, readout }: FigureContext) {
         yLabel: '相对辐射（560 nm = 1）',
       });
       spectrumBand(ctx, f);
-      for (const t of reference)
-        polyline(ctx, f, series(blackbodySpd(t)), '#ffffff1c', 1);
+      for (const curve of reference) polyline(ctx, f, curve, '#ffffff1c', 1);
       const xy = blackbodyXy(temperature);
       const color = css(chromaticityColor(xyToXYZ(xy)));
       polyline(ctx, f, series(blackbodySpd(temperature)), color, 2.6);
@@ -387,20 +388,28 @@ function blackbody({ host, controls, readout }: FigureContext) {
     const uv = xyToUvPrime([x, y]);
     info.replaceChildren(
       el('strong', {}, `T = ${Math.round(temperature)} K`),
-      el('span', {}, `${(1e6 / temperature).toFixed(1)} mired`),
-      el(
-        'span',
-        {},
-        `λmax ${peak.toFixed(0)} nm${peak > 780 || peak < 380 ? '（超出本图波长范围）' : ''}`,
+      readoutTable(
+        ['参数', '读数', '单位'],
+        [
+          ['倒色温', (1e6 / temperature).toFixed(1), 'mired'],
+          ['峰值波长 λmax', peak.toFixed(0), 'nm'],
+          ['反算 CCT', result ? String(Math.round(result.cct)) : '—', 'K'],
+          ['Duv', result ? formatReadout(result.duv, 5) : '—', '—'],
+        ],
       ),
-      el('span', {}, `x ${x.toFixed(4)}  y ${y.toFixed(4)}`),
-      el('span', {}, `u′ ${uv[0].toFixed(4)}  v′ ${uv[1].toFixed(4)}`),
       el(
         'span',
-        {},
-        result
-          ? `CCT 反算 ${Math.round(result.cct)} K  Duv ${result.duv.toFixed(5)}`
-          : 'CCT 超出计算范围（1000–100000 K）',
+        { class: 'muted' },
+        peak > 780 || peak < 380
+          ? '峰值超出本图波长范围'
+          : '峰值在本图波长范围内',
+      ),
+      readoutTable(
+        ['色度', '横坐标', '纵坐标'],
+        [
+          ['x · y', x.toFixed(4), y.toFixed(4)],
+          ['u′ · v′', uv[0].toFixed(4), uv[1].toFixed(4)],
+        ],
       ),
       swatch(
         '色度示意',
@@ -425,7 +434,26 @@ function blackbody({ host, controls, readout }: FigureContext) {
       update();
     },
   });
-  controls.append(step('', play.element));
+  controls.append(
+    step('', play.element),
+    step(
+      '常用色温',
+      el(
+        'div',
+        { class: 'segmented' },
+        ...[3200, 5600, 6500].map((k) =>
+          button(
+            `${k} K`,
+            () => {
+              play.pause();
+              play.set(k);
+            },
+            { class: 'segment' },
+          ),
+        ),
+      ),
+    ),
+  );
   update();
   return () => {
     play.destroy();
@@ -832,8 +860,7 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
       (best, v, i) => (Math.abs(v) > Math.abs(rcs[best]) ? i : best),
       0,
     );
-    const pct = (v: number) =>
-      `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}%`;
+    const pct = (v: number) => `${formatReadout(v, 1, true)}%`;
     info.replaceChildren(
       el('strong', {}, source.name),
       readoutTable(
@@ -842,7 +869,7 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
           ['Rf', source.rf.toFixed(0)],
           ['Rg', source.rg.toFixed(0)],
           ['CCT', `${Math.round(source.cct)} K`],
-          ['Duv', source.duv.toFixed(4)],
+          ['Duv', formatReadout(source.duv)],
           [`Rcs,h${worst + 1}（|最大|）`, pct(rcs[worst])],
         ],
       ),
@@ -853,7 +880,7 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
               ['参考样本数', String(source.counts[bin])],
               ['参考平均色相', `${source.referenceHue[bin].toFixed(2)}°`],
               ['局部色度偏移 Rcs', pct(rcs[bin])],
-              ['局部色相偏移 Rhs', source.rhs[bin].toFixed(4)],
+              ['局部色相偏移 Rhs', formatReadout(source.rhs[bin])],
             ],
           )
         : el(
@@ -1125,8 +1152,11 @@ const figures: FigureDef[] = [
       '三条曲线给出等辐射通量单色刺激的配色函数值 x̄、ȳ、z̄。移动竖直游标可查看所选波长的数值、色度和色样。',
     grade: 'reference',
     highlight:
-      '理解片场光源的颜色与亮度，需要看光谱如何经标准观察者加权成 XYZ。移动读数可比较不同波长的贡献；2° 的 ȳ 对应光度函数 V(λ)。这些曲线描述人眼配色参照，摄影机感光响应需另看「相机灵敏度与 Luther 条件」。',
+      '标准观察者描述人眼配色，摄影机的响应可对照「相机灵敏度与 Luther 条件」。将游标移到 517 nm，叠加 10° 曲线，比较两种视场对同一波长的加权。光源的光谱经配色函数加权积分得到 XYZ，2° 的 ȳ 对应光度函数 V(λ)。',
     provenance: {
+      method: '数值抽查',
+      verification:
+        '380–780 nm 共 401 个波长。核对 418、442、498、517 nm 的配色函数或色度读数，覆盖两个视场。',
       data: 'CIE 1931 2° 与 CIE 1964 10° 标准观察者（Colour Science 0.4.4）',
       domain:
         '曲线和读数直接使用 1 nm 表值。CIE 1964 原表中从 560 nm 起缺省的 z̄₁₀，沿用 Colour 的零值约定。',
@@ -1153,8 +1183,11 @@ const figures: FigureDef[] = [
       '三条曲线给出用 700 / 546.1 / 435.8 nm 三个原色匹配单色光所需的量 r̄、ḡ、b̄。红色底标出负值区域。所选波长的 xy、u′v′ 和色样由同波长的 CIE 1931 2° XYZ 配色函数求得。',
     grade: 'reference',
     highlight:
-      '部分波长需要把一种基色加到待匹配光一侧，读数因而为负。这里的曲线来自 Wright 和 Guild 的实验结果，经换基后统一用 CIE 1931 RGB 的三个标准基色表示。',
+      '某个基色的配色量为负，表示匹配时要把它加到待匹配光一侧。沿红色底标出的区域移动游标，观察哪个通道变号。这里将 Wright 和 Guild 的实验结果换算到 CIE 1931 RGB 的三个标准基色。',
     provenance: {
+      method: '数值抽查',
+      verification:
+        '517 nm 的 RGB 读数来自插值，520 nm 直接取表值。在 517 nm 与 XYZ 图核对色度和预览色样。',
       data: 'Wright & Guild 1931 2° RGB CMFs（Colour Science 0.4.4）',
       approximation:
         'RGB 函数在 5 nm 表值间线性插值。色度和色样直接读取 1 nm 的 CIE 1931 XYZ 表。',
@@ -1177,8 +1210,11 @@ const figures: FigureDef[] = [
       '亮色曲线是当前温度下黑体的光谱（560 nm 处归一为 1），淡色曲线是六个参考温度；小图里的点是该温度在 xy 色度图普朗克轨迹上的位置。',
     grade: 'reference',
     highlight:
-      '滑块按开尔文等距取值，同样的温差在高色温端产生更小的色度位移。读数同时给出倒色温 mired = 10⁶/T。各温度曲线在 560 nm 归一，可用来比较光谱形状。',
+      '色温同样增加 1000 K，高色温端的色度位移更小。分别从 3000 K 和 8000 K 向上调 1000 K，比较小图中的位移与倒色温变化。滑块按开尔文等距取值，倒色温 mired = 10⁶/T。各曲线在 560 nm 归一，适合比较光谱形状。',
     provenance: {
+      method: '独立数值对照',
+      verification:
+        '用 Colour Science 0.4.4 的黑体光谱积分核对普朗克轨迹，x、y 各分量的绝对容差为 10⁻⁹。另检查轨迹上的色温反算及范围两端。',
       data: '普朗克公式直接计算',
       domain:
         '光谱曲线显示 380–780 nm，每 5 nm 取样。色度与 CCT 采用完整 360–830 nm、1 nm 的 CIE 1931 2° 观察者，CCT 取 CIE 1960 uv 最近点。',
@@ -1193,8 +1229,11 @@ const figures: FigureDef[] = [
       '直线连接两盏灯的色度，小点按每 10% 的亮度占比取样。圆圈标出当前配比，下方中间色样为混合光，两侧为单灯参照。',
     grade: 'reference',
     highlight:
-      '让 460 nm 与 610 nm 两束光各贡献一半亮度，混合色度仍更接近蓝光端。移动滑块可以看出，同样增加一成亮度占比，色度点移动的距离取决于当前配比。',
+      '让 460 nm 与 610 nm 两束光各贡献一半亮度，混合色度仍更接近蓝光端。把第二光源的亮度占比从 0% 调到 100%，比较每增加一成时色度点的移动距离。亮度占比控制 XYZ 的混合权重，转换为 xy 时还要除以 X + Y + Z。',
     provenance: {
+      method: '数值抽查',
+      verification:
+        '按 CIE 1931 2° 表值核对 460 nm、610 nm 两端及等亮混合点。各贡献一半时，xy 约为 (0.1866, 0.0546)，Y = 0.20。',
       data: 'CIE 1931 2° 配色函数及 A、D65 光谱，采用项目内的 Colour Science 数据。',
       domain:
         '两端分别归一到相对 Y = 0.20，按亮度占比在线性 XYZ 中加权，再求 xy。',
@@ -1211,8 +1250,11 @@ const figures: FigureDef[] = [
       '橙、青曲线是两个样本的反射率，灰色底是当前光源的相对光谱。读数表列出当前照明下的 xy 和适配到 D65 后的 xy，色样使用适配结果。',
     grade: 'illustrative',
     highlight:
-      '换景或换灯后，原本相近的戏服、道具颜色可能难以重新匹配。这里用两条构造反射率演示：它们在 D65 下同色，换成 A 光源后出现差异，即使适配到共同白点也不消失。ΔE00 描述这对样本的差异，不代表实测戏服或具体摄影机。',
+      '在 D65 下同色的两件道具，换成 A 光源后可能出现色差。切换光源，比较适配到同一白点后的 ΔE₀₀。两条反射率曲线不同，换灯后各波段的贡献也会改变。这里的色差只描述这对构造样本。',
     provenance: {
+      method: '性质验证',
+      verification:
+        '两条反射率都在 0–1 内。D65 下两组 XYZ 各分量相差不超过 10⁻¹²，光源 A 下至少一个分量相差大于 0.005。',
       data: '构造光谱，不是实测材料',
       domain:
         'CIE 1931 2°。当前光源下的 XYZ 以完美漫反射体 Y = 1 归一。色样经 Bradford 适配至 D65，ΔE₀₀ 由适配结果转入 D50 CIELAB 计算。',
@@ -1227,8 +1269,11 @@ const figures: FigureDef[] = [
       '方框标记所选分区的起点，方向取该区参考样本的平均色相角。箭头指向被测光源的终点，红线连成轮廓。切换「等亮光谱」可比较这对光源的光谱。',
     grade: 'reference',
     highlight:
-      '比较 FL11 与其参考光源的等亮光谱，再看 16 个色相区间各自的偏移。为服装或布景选灯时，Rf 概括整体保真度，Rg 概括色域面积，分区读数能指出哪些色相变化最大。',
+      '为服装或布景选灯时，分区箭头能指出哪些色相偏移更明显。比较 FL11 与参考光源的等亮光谱，再看 16 个色相区间的读数。Rf 概括整体保真度，Rg 概括色域面积。',
     provenance: {
+      method: '数值抽查',
+      verification:
+        '检查 99 个样本的分区计数、矢量投影和光谱等亮归一。按式 58–59 复核 HP1 的 h13，5 个样本的参考平均色相为 287.0294°。',
       data: '99 条 CES 光谱与各光源 SPD，Colour Science 0.4.4 离线计算',
       domain:
         'CCT 与 Duv 使用 CIE 1931 2°。显色评价使用 CIE 1964 10° 与 CAM02-UCS，参考光源按 CCT 取黑体或 CIE D 系列（4000–5000 K 混合）。Rcs、Rhs 将归一化位移投影到扇区中线的径向与切向。Rcs 用百分数，Rhs 无量纲。',
@@ -1255,8 +1300,11 @@ const figures: FigureDef[] = [
       '上图的点对应相机原表中的波长，连线便于跟踪各通道。下图细实线是 CIE 配色函数，虚线是用 3×3 矩阵拟合的结果。切换取样方式可按同一批波长比较相机。',
     grade: 'reference',
     highlight:
-      '比较不同相机时选「四机共同网格」，用四份表共有的 29 个波长拟合。选「各机原表网格」可保留各自的波段和间隔。点数表示参与拟合的表格行数，仪器实际测量次数须查测量记录。',
+      '选「四机共同网格」可在同一组 29 个波长上比较相机的拟合残差。切换到各机原表网格，观察波段和间隔对拟合的影响。点数表示参与拟合的表格行数，仪器实际测量次数须查测量记录。',
     provenance: {
+      method: '独立数值对照',
+      verification:
+        '用 NumPy 对 Sigma SD Merrill 原始 NPL 表做最小二乘拟合，合计相对残差约 36.14%。四机对照另核对共同波长是否一致。',
       data: 'ARRI D21（scitech，2017）、Sony α7S III（Weta Digital physlight，2025）：AMPAS rawtoaces-data，Apache-2.0；Nikon 5100、Sigma SD Merrill：NPL（Colour Science 0.4.4）',
       domain:
         '按所选网格逐波长等权拟合 CIE 1931 2°。各通道残差为误差向量范数除以目标向量范数，合计使用三个通道的全部分量。',

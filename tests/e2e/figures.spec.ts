@@ -115,6 +115,51 @@ test('pointing at the chromaticity diagram reads xy, u′v′, CCT and Duv', asy
   await expect(canvas).toHaveAttribute('data-plane', 'xy');
 });
 
+test('CIE fill stays inside the spectral edge when a zoom crops both sides of a row', async ({
+  page,
+}) => {
+  await page.goto('/?fig=cie1931');
+  const canvas = page.locator('.figure-host canvas');
+  await page.getByRole('button', { name: 'xy', exact: true }).click();
+  await expect(canvas).toHaveAttribute('data-plane', 'xy');
+  const box = (await canvas.boundingBox())!;
+  const colorSpan = (plot: ReturnType<typeof frame>, x: number) =>
+    canvas.evaluate(
+      (element: HTMLCanvasElement, point) => {
+        const x = (point.x * element.width) / element.clientWidth;
+        const y = (point.y * element.height) / element.clientHeight;
+        const [r, g, b] = element
+          .getContext('2d')!
+          .getImageData(x, y, 1, 1).data;
+        return Math.max(r, g, b) - Math.min(r, g, b);
+      },
+      { x: plot.sx(x), y: plot.sy(0.426) },
+    );
+  const full = frame(
+    box.width,
+    box.height,
+    [0, 0.8],
+    [0, 0.9],
+    undefined,
+    true,
+  );
+  // The first point is green. The second has x + y > 1 and cannot be lit.
+  expect(await colorSpan(full, 0.255)).toBeGreaterThan(50);
+  expect(await colorSpan(full, 0.765)).toBeLessThan(5);
+  await page.getByRole('button', { name: '白点附近' }).click();
+  await expect(canvas).toHaveAttribute('aria-description', /x 0\.24 至 0\.56/);
+  const zoom = frame(
+    box.width,
+    box.height,
+    [0.24, 0.56],
+    [0.23, 0.46],
+    undefined,
+    true,
+  );
+  expect(await colorSpan(zoom, 0.255)).toBeGreaterThan(40);
+  expect(await colorSpan(zoom, 0.534)).toBeGreaterThan(40);
+});
+
 test('CIE reference points distinguish daylight from a blackbody and retain high-temperature readings', async ({
   page,
 }) => {
@@ -1040,6 +1085,79 @@ test('the mobile figure select mirrors the active figure', async ({ page }) => {
   await page.getByRole('button', { name: '恢复默认' }).click();
   await expect(select).toHaveValue('dwg');
   await expect(page.locator('#source')).toHaveValue('dwg-linear');
+});
+
+const pixelModule =
+  /\/(?:src\/figures\/pixels\.ts|assets\/pixels-[^/]+\.js)(?:\?.*)?$/;
+
+test('figure modules load on selection and late arrivals do not change history', async ({
+  page,
+}) => {
+  let release!: () => void;
+  const pause = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let requested = 0;
+  await page.route(pixelModule, async (route) => {
+    requested++;
+    await pause;
+    await route.continue();
+  });
+  const host = page.locator('.figure-host');
+  const bayer = page.locator('.figure-link[data-figure="bayer"]');
+  const response = page.waitForResponse(pixelModule);
+  try {
+    await page.goto('/?fig=blackbody');
+    await expect(host).toHaveAttribute('data-figure', 'blackbody');
+    expect(requested).toBe(0);
+    await bayer.click();
+    await expect.poll(() => requested).toBe(1);
+    await page.locator('.figure-link[data-figure="cmf"]').click();
+    await expect(host).toHaveAttribute('data-figure', 'cmf');
+  } finally {
+    release();
+  }
+  await (await response).finished();
+  // Give the pending import a chance to mount before the next user action.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => done())),
+      ),
+  );
+  await expect(host).toHaveAttribute('data-figure', 'cmf');
+  await expect(page).toHaveURL(/fig=cmf$/);
+  await bayer.click();
+  await expect(host).toHaveAttribute('data-figure', 'bayer');
+  await page.goBack();
+  await expect(host).toHaveAttribute('data-figure', 'cmf');
+  await page.goBack();
+  await expect(host).toHaveAttribute('data-figure', 'blackbody');
+  expect(requested).toBe(1);
+});
+
+test('a failed in-place module fetch retries the selected page with the same display', async ({
+  page,
+}) => {
+  await page.goto('/?fig=blackbody&display=srgb');
+  // Keep the interceptor installed through the immediate navigation so
+  // the test observes both the failed import and the fresh page's request.
+  let requests = 0;
+  await page.route(pixelModule, (route) => {
+    requests++;
+    return requests === 1 ? route.abort() : route.continue();
+  });
+  await page.locator('.figure-link[data-figure="bayer"]').click();
+  await expect(page).toHaveURL(/fig=bayer&display=srgb$/);
+  await expect(page.locator('.figure-host')).toHaveAttribute(
+    'data-figure',
+    'bayer',
+  );
+  await expect(page.locator('.figure-host canvas').first()).toHaveAttribute(
+    'data-painted',
+    /\d+/,
+  );
+  expect(requests).toBe(2);
 });
 
 test('a stalled figure module cannot replace the failure screen', async ({

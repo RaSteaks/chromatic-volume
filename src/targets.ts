@@ -1,5 +1,5 @@
 import './spaces';
-import Color from 'colorjs.io';
+import Color, { type Coords } from 'colorjs.io';
 import { createSamples, type Vec3 } from './model';
 
 export interface ColorTarget {
@@ -430,8 +430,9 @@ const highlights: Record<string, string> = {
 for (const target of colorTargets)
   target.highlight ??= highlights[target.id] ?? target.description;
 export type TargetId = string;
+const targetsById = new Map(colorTargets.map((target) => [target.id, target]));
 export function getTarget(id: string): ColorTarget | undefined {
-  return colorTargets.find((target) => target.id === id);
+  return targetsById.get(id);
 }
 export const colorSources = colorTargets.filter(
   (target) => target.kind === 'rgb' || target.kind === 'log',
@@ -454,23 +455,28 @@ export function convertColor(
   target: ColorTarget,
   source = 'srgb',
 ): Vec3 {
-  // Color.js owns matrices/adaptation; color-management registers the shared curves.
-  // Readouts use NaN for powerless hue. Color.js accepts null for that channel
-  // on the return trip. Preserve non-finite values on other axes as errors.
-  const color = new Color(source, rgb);
+  // Use Color.js's coordinate API for the lattice. Constructing a Color for
+  // each input and output would install per-channel accessors thousands of times.
+  const space = Color.Space.get(source);
+  let input: Coords = rgb;
   if (rgb.some(Number.isNaN)) {
-    const hue = Object.values(color.space.coords).findIndex(
+    // Only powerless hue maps to null. Keep invalid non-angle channels and
+    // never change the original coordinates used by readouts and exports.
+    const hue = Object.values(space.coords).findIndex(
       (coord) => coord.type === 'angle',
     );
-    if (hue >= 0 && Number.isNaN(rgb[hue])) color.coords[hue] = null;
+    if (hue >= 0 && Number.isNaN(rgb[hue])) {
+      input = [...rgb];
+      input[hue] = null;
+    }
   }
-  const coords = color
-    .to(target.id)
-    .coords.map((value) => (value === null ? Number.NaN : value)) as Vec3;
+  const coords = space
+    .to(target.id, input)
+    .map((value) => value ?? Number.NaN) as Vec3;
   // Matrix/adaptation roundoff can make a neutral RGB have tiny nonzero saturation.
   // HSL uses the CSS powerless-hue threshold (S in percent); HSV shares that convention.
   if (['hsl', 'hsv', 'hexcone'].includes(target.kind)) {
-    const encoded = color.to('srgb').coords.map((value) => value ?? 0);
+    const encoded = space.to('srgb', input).map((value) => value ?? 0);
     // Equal channels in an RGB source are that space's white direction by
     // definition; rounded vendor matrices must not invent a hue for them.
     const neutralSource =

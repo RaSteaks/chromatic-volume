@@ -7,7 +7,7 @@ Run with the pinned reference environment (see docs/COLOR-SCIENCE.md):
 Outputs
 -------
 src/data/aces2-rec709-100nit.json
-    Preset-specific upper-hull exponents from the OCIO gamut cusp table.
+    Preset-specific J, smoothed M and inverse upper-hull exponents from OCIO.
 tests/reference/aces2.json
     sRGB code values of the ACES 2.0 SDR 100 cd/m² Rec.709 output transform
     (OCIO built-in, independent C++ implementation) for the 9³ tone-mapping
@@ -48,13 +48,18 @@ cusps = np.asarray(cusp_texture.getValues()).reshape(-1, 3)
 # OCIO pads 360 (J, M, 1/gamma) entries with one preceding and two following.
 if cusps.shape != (363, 3) or not np.array_equal(cusps[:3], cusps[-3:]):
     raise ValueError("Unexpected ACES 2.0 cusp table layout")
-gamma_path = ROOT / "src/data/aces2-rec709-100nit.json"
-gamma_path.write_text(json.dumps({
+# Print the shortest round-tripping decimals for the float32 texture. The
+# browser restores these coefficients once and interpolates in float64.
+rows = [[float(str(v)) for v in row] for row in cusps[1:-2]]
+if not np.array_equal(np.asarray(rows, dtype=np.float32), cusps[1:-2]):
+    raise ValueError("Loss of precision in ACES gamut cusp coefficients")
+preset_path = ROOT / "src/data/aces2-rec709-100nit.json"
+preset_path.write_text(json.dumps({
     "engine": f"OpenColorIO {ocio.__version__}",
     "transform": OUTPUT,
-    "upperHullGammaInv": cusps[1:-2, 2].tolist(),
+    "gamutCusps": rows,
 }, separators=(",", ":"), allow_nan=False) + "\n")
-print("wrote", gamma_path)
+print("wrote", preset_path)
 
 group = ocio.GroupTransform()
 group.appendTransform(
@@ -107,6 +112,15 @@ seed = 20261211
 off_grid_inputs = GREY * 2 ** np.random.default_rng(seed).uniform(-EV, EV, (2048, 3))
 off_grid = [{"input": rgb, "srgb": srgb(rgb)} for rgb in off_grid_inputs.tolist()]
 
+# Additional stress cases from independent exposure sweeps. The first two
+# enter with a negative channel. The last lands near the monitor curve's toe
+# in green after gamut compression. Compare the complete display transform.
+stress_inputs = [
+    [0.055750217425114754, 4.353741905067663, -20.099987475939386],
+    [-2.231000255937007, 4.313634672632796, 4.285701066065186],
+    [0.006349862582540168, 0.012230685998689544, 1.8222415095426134],
+]
+
 path = ROOT / "tests" / "reference" / "aces2.json"
 path.write_text(
     json.dumps(
@@ -118,6 +132,7 @@ path.write_text(
             "neutral": {"ev": neutral_ev, "srgb": neutral},
             "extremes": extremes,
             "offGrid": {"seed": seed, "cases": off_grid},
+            "stress": [{"input": rgb, "srgb": srgb(rgb)} for rgb in stress_inputs],
         },
         separators=(",", ":"),
         allow_nan=False,

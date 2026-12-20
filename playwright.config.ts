@@ -1,6 +1,8 @@
 import { defineConfig } from '@playwright/test';
 const testBuild = process.env.PLAYWRIGHT_TEST_BUILD === '1';
-const port = testBuild ? 4173 : 5173;
+// Keep E2E isolated from other Vite projects and from stale local previews.
+// A busy test port should fail startup instead of testing the wrong app.
+const port = testBuild ? 14173 : 15173;
 const baseURL = `http://127.0.0.1:${port}`;
 export default defineConfig({
   testDir: './tests/e2e',
@@ -34,7 +36,7 @@ export default defineConfig({
   webServer: {
     command: `npm run ${testBuild ? 'preview' : 'dev'} -- --port ${port} --strictPort`,
     url: baseURL,
-    reuseExistingServer: !process.env.CI,
+    reuseExistingServer: false,
     timeout: 15000,
   },
 });

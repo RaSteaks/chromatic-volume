@@ -54,23 +54,45 @@ export function blackbodySpd(temperature: number, normalizeAt = 560): Spectrum {
 }
 // The plotted SPD has a shorter wavelength span. CCT becomes especially
 // sensitive to the blue tail at high temperatures, so integrate the complete
-// observer here. Only the thermal denominator changes during the search.
+// observer here. The wavelength-only factors include the CIE 1960 u, v
+// numerators and their common denominator X + 15Y + 3Z.
 const planckWeights = OBSERVER_1931.xyz.map(([x, y, z], i) => {
   const nm = OBSERVER_1931.start + OBSERVER_1931.step * i;
   const scale = (560 / nm) ** 5;
-  return [C2 / (nm * 1e-9), x * scale, y * scale, z * scale];
+  return [
+    C2 / (nm * 1e-3), // k·m = c₂/(λ·T), with λ in nm and m = 10⁶/T.
+    4 * x * scale,
+    6 * y * scale,
+    (x + 15 * y + 3 * z) * scale,
+  ];
 });
-export function blackbodyXy(temperature: number): [number, number] {
-  let X = 0,
-    Y = 0,
-    Z = 0;
-  for (const [thermal, x, y, z] of planckWeights) {
-    const weight = 1 / Math.expm1(thermal / temperature);
-    X += x * weight;
-    Y += y * weight;
-    Z += z * weight;
+/** Position and tangent with respect to reciprocal temperature (MK⁻¹).
+ * For w = 1/expm1(k·m), dw/dm = −k·w·(1+w). Differentiating the same
+ * integral avoids tilting the isotherms with a one-sided temperature step. */
+function planckUv(mired: number) {
+  let U = 0,
+    V = 0,
+    D = 0;
+  let dU = 0,
+    dV = 0,
+    dD = 0;
+  for (const [k, a, b, c] of planckWeights) {
+    const w = 1 / Math.expm1(k * mired);
+    const dw = -k * w * (1 + w);
+    U += a * w;
+    V += b * w;
+    D += c * w;
+    dU += a * dw;
+    dV += b * dw;
+    dD += c * dw;
   }
-  return xyzToXy([X, Y, Z]);
+  const u = U / D;
+  const v = V / D;
+  return { mired, u, v, du: (dU - u * dD) / D, dv: (dV - v * dD) / D };
+}
+export function blackbodyXy(temperature: number): [number, number] {
+  const p = planckUv(1e6 / temperature);
+  return uvToXy([p.u, p.v]);
 }
 /** CIE daylight locus, 4000 K – 25000 K. */
 export function daylightXy(temperature: number): [number, number] {
@@ -100,14 +122,16 @@ export function xyToUvPrime(xy: [number, number]): [number, number] {
   return [u, 1.5 * v];
 }
 /** Iso-temperature line through the Planckian locus, ±Duv in CIE 1960 uv. */
-export function isotherm(temperature: number, duv = 0.05) {
-  const [u, v] = xyToUv(blackbodyXy(temperature));
-  const [u1, v1] = xyToUv(blackbodyXy(temperature * 1.001));
-  const length = Math.hypot(u1 - u, v1 - v);
-  const normal: [number, number] = [-(v1 - v) / length, (u1 - u) / length];
-  return [-duv, duv].map((d) =>
-    uvToXy([u + normal[0] * d, v + normal[1] * d]),
-  ) as [[number, number], [number, number]];
+export function isotherm(
+  temperature: number,
+  duv = 0.05,
+): [[number, number], [number, number]] {
+  const p = planckUv(1e6 / temperature);
+  const scale = duv / Math.hypot(p.du, p.dv);
+  return [
+    uvToXy([p.u - p.dv * scale, p.v + p.du * scale]),
+    uvToXy([p.u + p.dv * scale, p.v - p.du * scale]),
+  ];
 }
 export const spectralLocus = (
   cmf: { x: number[]; y: number[]; z: number[] } = CMF,
@@ -115,58 +139,62 @@ export const spectralLocus = (
   WAVELENGTHS.map((_, i) => xyzToXy([cmf.x[i], cmf.y[i], cmf.z[i]]));
 
 // Planckian locus in CIE 1960 uv, tabulated by mired (10–1000 MK⁻¹, 1000–100000 K).
-let planckTable: [number, number][] | null = null;
-const planckUv = (mired: number) => xyToUv(blackbodyXy(1e6 / mired));
+type LocusPoint = ReturnType<typeof planckUv>;
+let planckTable: LocusPoint[] | undefined;
 const MIRED_STEP = 5;
 /**
  * Correlated colour temperature and Duv: the nearest point of the Planckian
- * locus in CIE 1960 uv, found by a table search and golden-section refinement.
- * Duv is positive above the locus. Same definition as Ohno (2013), solved
- * directly instead of by the triangular/parabolic approximation.
+ * locus in CIE 1960 uv. At the minimum the residual is normal to the locus.
+ * Solving for the zero tangential component avoids subtracting two nearly
+ * equal distances for off-locus stimuli, especially near 100000 K.
  * Returns null when the nearest point lies outside 1000–100000 K.
  */
 export function cctDuv(
   xy: [number, number],
 ): { cct: number; duv: number } | null {
   const [u, v] = xyToUv(xy);
+  if (!Number.isFinite(u) || !Number.isFinite(v)) return null;
   planckTable ??= Array.from({ length: (1000 - 10) / MIRED_STEP + 1 }, (_, i) =>
     planckUv(10 + i * MIRED_STEP),
   );
-  const distance = (p: [number, number]) => Math.hypot(u - p[0], v - p[1]);
+  let minimum = Infinity;
   let best = 0;
-  planckTable.forEach((p, i) => {
-    if (distance(p) < distance(planckTable![best])) best = i;
-  });
-  // Extend endpoint brackets by one sample so an out-of-range minimum
-  // cannot masquerade as a valid result at the table boundary.
-  let a = 10 + (best - 1) * MIRED_STEP,
-    b = 10 + (best + 1) * MIRED_STEP;
-  const ratio = (Math.sqrt(5) - 1) / 2;
-  let c = b - ratio * (b - a),
-    d = a + ratio * (b - a);
-  let fc = distance(planckUv(c)),
-    fd = distance(planckUv(d));
-  for (let i = 0; i < 40; i++) {
-    if (fc < fd) {
-      b = d;
-      d = c;
-      fd = fc;
-      c = b - ratio * (b - a);
-      fc = distance(planckUv(c));
-    } else {
-      a = c;
-      c = d;
-      fc = fd;
-      d = a + ratio * (b - a);
-      fd = distance(planckUv(d));
+  for (let i = 0; i < planckTable.length; i++) {
+    const p = planckTable[i];
+    const squared = (u - p.u) ** 2 + (v - p.v) ** 2;
+    if (squared < minimum) {
+      minimum = squared;
+      best = i;
     }
   }
-  const nearest = (a + b) / 2;
-  // Allow the refinement's numerical error at the two inclusive endpoints.
-  if (nearest < 10 - 1e-6 || nearest > 1000 + 1e-6) return null;
-  const mired = Math.min(Math.max(nearest, 10), 1000);
-  const p = planckUv(mired);
-  return { cct: 1e6 / mired, duv: Math.sign(v - p[1]) * distance(p) };
+  const tangent = (p: LocusPoint) =>
+    ((p.u - u) * p.du + (p.v - v) * p.dv) / (p.du ** 2 + p.dv ** 2);
+  let lo = planckTable[Math.max(0, best - 1)];
+  let hi = planckTable[Math.min(planckTable.length - 1, best + 1)];
+  let left = tangent(lo);
+  let right = tangent(hi);
+  // A minimum beyond either endpoint must not be reported as the endpoint.
+  // The tolerance is in mired (0.0002 K at the hot end).
+  if (left > 2e-8 || right < -2e-8) return null;
+  let p = planckTable[best];
+  // Bracketed secants normally converge in 2–4 integrations. Fall back
+  // to bisection for poorly conditioned, distant chromaticities.
+  for (let i = 0; i < 40; i++) {
+    const error = tangent(p);
+    if (Math.abs(error) <= 1e-10) break;
+    if (error > 0) {
+      hi = p;
+      right = error;
+    } else {
+      lo = p;
+      left = error;
+    }
+    if (hi === lo) break;
+    const fraction = i < 8 ? left / (left - right) : 0.5;
+    p = planckUv(lo.mired + fraction * (hi.mired - lo.mired));
+  }
+  const sign = Math.sign(p.du * (v - p.v) - p.dv * (u - p.u));
+  return { cct: 1e6 / p.mired, duv: sign * Math.hypot(u - p.u, v - p.v) };
 }
 
 const equalEnergy = WAVELENGTHS.map(() => 1);

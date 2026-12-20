@@ -3,12 +3,19 @@ import agxReference from '../data/agx-reference.json' with { type: 'json' };
 import { el } from '../dom';
 import { defaultState, type Vec3 } from '../model';
 import { gamutCompress } from '../science/gamut-compress';
-import { aces2 } from '../science/aces2';
+import { aces2Srgb } from '../science/aces2';
 import { agx } from '../science/tonemap';
-import '../targets';
+import '../camera-gamuts';
 import { VolumeView, type VolumeData } from '../volume';
 import type { FigureContext, FigureDef, FigureGroup } from './page';
-import { css, readoutTable, segmented, step, stepNote } from './plot';
+import {
+  css,
+  formatReadout,
+  readoutTable,
+  segmented,
+  step,
+  stepNote,
+} from './plot';
 import { createLattice, type LatticeKeyframe } from './lattice';
 
 const N = 9;
@@ -49,7 +56,7 @@ interface LatticeSpec {
   /** Re-encode current positions when both endpoints share a physical RGB space. */
   display?: (position: Vec3, t: number) => Vec3 | undefined;
 }
-const fixed = (position: Vec3) => position.map((v) => v.toFixed(3));
+const fixed = (position: Vec3) => position.map((v) => formatReadout(v, 3));
 const reducedMotion = () =>
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -73,15 +80,11 @@ function latticeFigure(spec: LatticeSpec) {
     let t = last;
     let tracked: Swatch = spec.swatches[0];
     let follow = createLattice(spec.keyframes, [tracked.u]);
-    const view = new VolumeView(
-      canvas,
-      camera,
-      () => draw(),
-      (node) => {
-        const [r, g, b] = nodes[node].map((v) => Math.round(v * (N - 1)));
-        track({ label: `节点 ${r}·${g}·${b}`, u: nodes[node] });
-      },
-    );
+    let data: VolumeData;
+    const view = new VolumeView(canvas, camera, paint, (node) => {
+      const [r, g, b] = nodes[node].map((v) => Math.round(v * (N - 1)));
+      track({ label: `节点 ${r}·${g}·${b}`, u: nodes[node] });
+    });
     const caption = (
       progress: number,
       lattice: ReturnType<typeof interpolate>,
@@ -106,17 +109,24 @@ function latticeFigure(spec: LatticeSpec) {
     );
     const trackInfo = el('div', { class: 'readout-list' });
     const centre = (p: Vec3) => p.map((v) => v - 0.5) as Vec3;
+    // Camera changes only reproject the current lattice. Rebuild node and
+    // edge colours when the transition or tracked swatch actually changes.
+    function paint() {
+      view.draw(data, null);
+      canvas.dataset.painted = String(Number(canvas.dataset.painted ?? 0) + 1);
+    }
     function draw() {
       const current = interpolate(t);
       const positions = current.positions.map(centre);
-      const colors = current.positions.map(
-        (p, i) => spec.display?.(p, t) ?? current.colors[i],
-      );
+      const display = Number.isInteger(t) ? undefined : spec.display;
+      const colors = display
+        ? current.positions.map((p, i) => display(p, t) ?? current.colors[i])
+        : current.colors;
       // The tracked colour: its position in every state, and where it is now.
-      const path = spec.keyframes.map((frame) => frame.position(tracked.u));
+      const path = spec.keyframes.map((_, index) => follow(index));
       const here = follow(t);
-      const hereColor = spec.display?.(here.positions[0], t) ?? here.colors[0];
-      const data: VolumeData = {
+      const hereColor = display?.(here.positions[0], t) ?? here.colors[0];
+      data = {
         positions,
         colors,
         axes: current.axes,
@@ -135,11 +145,11 @@ function latticeFigure(spec: LatticeSpec) {
             }),
           })),
           {
-            points: path.map(centre),
+            points: path.map((frame) => centre(frame.positions[0])),
             color: '#ffffffd0',
             width: 1.4,
             front: true,
-            dots: spec.keyframes.map((frame) => frame.color(tracked.u)),
+            dots: path.map((frame) => frame.colors[0]),
             dotRadius: 3.6,
           },
           {
@@ -152,7 +162,7 @@ function latticeFigure(spec: LatticeSpec) {
           },
         ],
       };
-      view.draw(data, null);
+      paint();
       const text = caption(t, current);
       if (liveCaption.textContent !== text) liveCaption.textContent = text;
       canvas.setAttribute(
@@ -161,7 +171,6 @@ function latticeFigure(spec: LatticeSpec) {
       );
       canvas.dataset.progress = t.toFixed(3);
       canvas.dataset.tracked = tracked.label;
-      canvas.dataset.painted = String(Number(canvas.dataset.painted ?? 0) + 1);
     }
 
     // States: a click moves to a keyframe; the motion in between is only a transition.
@@ -235,10 +244,11 @@ function latticeFigure(spec: LatticeSpec) {
               'RGB'[axis],
               ...spec.keyframes.map((keyframe) => {
                 const p = keyframe.position(next.u);
-                if (!keyframe.format && reference) return p[axis].toFixed(5);
+                if (!keyframe.format && reference)
+                  return formatReadout(p[axis], 5);
                 return (keyframe.format ?? fixed)(p)[axis];
               }),
-              ...(reference ? [reference[axis].toFixed(5)] : []),
+              ...(reference ? [formatReadout(reference[axis], 5)] : []),
             ]),
             [
               '色样',
@@ -312,10 +322,10 @@ const toneSwatches = [
 ];
 function toneFigure(
   name: string,
-  map: (linear: Vec3) => Vec3,
+  display: (linear: Vec3) => Vec3,
   swatches: Swatch[] = toneSwatches,
 ): LatticeSpec {
-  const output = (u: Vec3) => encode(map(sceneLinear(u)));
+  const output = (u: Vec3) => display(sceneLinear(u));
   return {
     keyframes: [
       {
@@ -335,7 +345,7 @@ function toneFigure(
         short: '输出',
         axes: ['R′', 'G′', 'B′'],
         position: output,
-        color: (u) => output(u).map(clip) as Vec3,
+        color: output,
       },
     ],
     swatches,
@@ -352,10 +362,10 @@ const primaries = [
 
 // ACES RGC: S-Gamut3 linear lattice → AP1 coordinates → compressed.
 const toAp1 = (u: Vec3) =>
-  new Color('camera-sgamut3', u).to('acescg').coords.map((v) => v ?? 0) as Vec3;
+  Color.Space.get('camera-sgamut3').to('acescg', u) as Vec3;
 // Extended sRGB: the display layer clips, so Display P3 keeps what lies beyond sRGB.
 const ap1Display = (ap1: Vec3) =>
-  new Color('acescg', ap1).to('srgb').coords.map((v) => v ?? 0) as Vec3;
+  Color.Space.get('acescg').to('srgb', ap1) as Vec3;
 const outside = (rgb: Vec3) => rgb.some((v) => v < -1e-9);
 const rgcSpec: LatticeSpec = {
   zoom: 0.78,
@@ -393,8 +403,8 @@ const rgcSpec: LatticeSpec = {
 };
 
 export const transformLattices = {
-  aces: toneFigure('ACES 2.0', aces2),
-  agx: toneFigure('Minimal AgX', agx, [
+  aces: toneFigure('ACES 2.0', aces2Srgb),
+  agx: toneFigure('Minimal AgX', (linear) => encode(agx(linear)), [
     { ...toneSwatches[0], blenderSrgb: agxReference.grey as Vec3 },
     ...toneSwatches.slice(1),
     {
@@ -415,19 +425,26 @@ const figures: FigureDef[] = [
       '每个点是一个场景颜色，9×9×9 个，在每通道 ±6.5 EV 内均匀取样。输出状态把每个点画在它经 ACES 2.0 输出变换后的显示 R′G′B′ 坐标上，点色即输出颜色；虚线框是坐标 0–1 的范围。白色连线标出被跟踪颜色从输入到输出的位移。',
     grade: 'reference',
     highlight:
-      '分析霓虹、车灯等高饱和高光时，观察通道比例如何随显示变换改变。ACES 2.0 的色调曲线只改 J，色度压缩随亮度收拢 M，色域压缩沿等 h 线进行；跟踪色向白收拢时 JMh 色相基本不变，残余偏差来自最终的 0–1 裁剪。以 Oklab 衡量，高亮蓝仍略偏紫，因为两种模型的等色相线不同。中性灰到场景值 128（中灰以上约 9.5 档）才达 100 cd/m²，本晶格内没有节点到达显示白。',
+      '跟踪「高亮蓝」可见颜色向白收拢，按 Oklab 衡量仍略偏紫。分析霓虹或车灯时，可比较输入与输出的通道比例。ACES 2.0 的色调曲线只改 J，色度压缩随亮度收拢 M，色域压缩沿等 h 线进行。JMh 色相基本不变，残余偏差来自最终的 0–1 裁剪。两种模型的等色相线不同。中性灰到场景值 128（中灰以上约 9.5 档）才达 100 cd/m²，本晶格内没有节点到达显示白。',
     provenance: {
-      data: 'ACES 2.0 参考 CTL（aces-core：Lib.Academy.OutputTransform、Lib.Academy.Tonescale）。上包络指数取自 OpenColorIO 2.6.0 的 Rec.709 D65、100 cd/m² 预设。',
+      method: '独立数值对照',
+      verification:
+        '以 OpenColorIO 2.6.0 的 CPU 输出逐点比较。原有 2,864 个样本的最大 sRGB 通道绝对误差约 6.57 × 10⁻⁶。另测 3 个高饱和及负通道样本，最大误差约 1.94 × 10⁻⁵。容差均为 2 × 10⁻⁵。',
+      data: 'ACES 2.0 参考 CTL。色域尖点的 J、M 和上包络逆指数来自 OpenColorIO 2.6.0 的 Rec.709 D65、100 cd/m² 预设。',
       domain:
-        '线性 Rec.709 场景值经 Bradford 适配转为 ACES2065-1；输出 Rec.709 D65 线性显示值（1 = 100 cd/m²），裁剪到 0–1 后做 sRGB 分段编码',
+        '线性 Rec.709 场景值经 Bradford 适配转为 ACES2065-1。输出 Rec.709 D65 线性显示值（1 = 100 cd/m²），裁剪到 0–1 后用 ACES sRGB-Piecewise 曲线编码。',
       approximation:
-        '逐点运算使用双精度。色域上包络用 360 个预计算指数，在相邻色相节点之间按实际角度间隔插值。仅覆盖该预设的前向变换。',
+        '逐点运算使用双精度。360 组色域边界参数按相邻色相的实际角度间隔插值。仅覆盖该预设的前向变换。',
       reference:
         'AMPAS / ASWF, ACES 2.0 Output Transform；Hellwig 2022 CAM（ACES 简化版）',
       links: [
         {
           label: 'OpenColorIO 2.6 · 色域压缩实现',
           href: 'https://github.com/AcademySoftwareFoundation/OpenColorIO/blob/v2.6.0/src/OpenColorIO/ops/fixedfunction/ACES2/Transform.cpp#L1082',
+        },
+        {
+          label: 'ACES · 显示编码与暗部连接点',
+          href: 'https://github.com/aces-aswf/aces-core/blob/main/lib/Lib.Academy.DisplayEncoding.ctl#L53-L70',
         },
       ],
     },
@@ -441,13 +458,16 @@ const figures: FigureDef[] = [
       '每个点是一个场景颜色，9×9×9 个，在每通道 ±6.5 EV 内均匀取样。输出状态把每个点画在它经 Minimal AgX 后的显示 R′G′B′ 坐标上，点色即输出颜色；虚线框是坐标 0–1 的范围。白色连线标出被跟踪颜色从输入到输出的位移。',
     grade: 'approximate',
     highlight:
-      '先看中灰，再选「蓝色对照」。同一个蓝色样本经 Minimal AgX 后红通道为 0.22238，Blender 4.3.0 AgX 给出 0.01124。两列使用相同的线性 Rec.709 输入和 sRGB 输出，可以逐通道比较近似的幅度。',
+      '选择「蓝色对照」，比较同一蓝色样本的红通道，Minimal AgX 为 0.22238，Blender AgX 为 0.01124。再切回中灰，观察近似误差随颜色的变化。两列使用相同的线性 Rec.709 输入和 sRGB 输出。',
     provenance: {
+      method: '模型对照',
+      verification:
+        '对比 Blender 4.3.0 的官方 AgX 视图，9³ 晶格的最大 sRGB 通道差为 0.21114。表中提供中灰和蓝色两个对照样本。',
       data: 'Benjamin Wrensch，Minimal AgX implementation, 2023',
       domain:
-        '线性 Rec.709 输入；多项式输出按 gamma 2.2 解码为线性显示值，再统一 sRGB 编码',
+        '线性 Rec.709 输入。多项式输出按 gamma 2.2 解码为线性显示值，再做标准 sRGB 编码。',
       approximation:
-        '默认对比度六次多项式。Blender 对照取 4.3.0 官方 OCIO 配置、sRGB 显示、AgX 视图、曝光 0、无附加 Look。9³ 晶格最大 sRGB 通道差为 0.21114。',
+        '默认对比度六次多项式。Blender 对照取 4.3.0 官方 OCIO 配置、sRGB 显示、AgX 视图、曝光 0、无附加 Look。',
       reference:
         'Wrensch, Minimal AgX；Blender 4.3.0 colormanagement/config.ocio',
       links: [
@@ -467,11 +487,20 @@ const figures: FigureDef[] = [
       '每个点是一个 S-Gamut3 线性颜色，9×9×9 个均匀取样。三个状态依次把同一批点画在 S-Gamut3 自身坐标、AP1 坐标、RGC 压缩后的 AP1 坐标上；虚线框是坐标 0–1 的范围，框外靠近原点一侧即负通道。白色连线标出被跟踪颜色经过的三个位置。',
     grade: 'reference',
     highlight:
-      '高饱和灯光进入 ACES 工作空间时，可能产生负 AP1 通道。此图从 S-Gamut3 转到 AP1，再按 d = (A − c) / |A| 压缩，A = max(R,G,B)，A = 0 时输出零。观察当前负通道点数；RGC 不是最终显示色域映射，AP1 通道大于 1 也不代表越界。',
+      '高饱和灯光进入 ACES 工作空间时，可能产生负 AP1 通道。切换 AP1 和 RGC 后两个状态，比较含负通道的节点数。S-Gamut3 转入 AP1 后按 d = (A − c) / |A| 压缩，A = max(R,G,B)，A = 0 时输出零。RGC 用于工作色域压缩，最终显示映射另行处理。AP1 通道大于 1 仍可能处于色域内。',
     provenance: {
+      method: '性质验证',
+      verification:
+        '检查阈值内保持原值、极限映射到边界，以及最大通道为零或接近零时的输出。此 9³ 晶格中含负通道的节点由 206 个减至 0 个。',
       data: 'ACES 1.3 RGC 参数',
       domain: 'S-Gamut3 线性值经矩阵进入 AP1（ACEScg）坐标后压缩',
       reference: 'AMPAS, ACES Reference Gamut Compression, ACES 1.3, 2021',
+      links: [
+        {
+          label: 'ACES · Reference Gamut Compression 规范',
+          href: 'https://docs.acescentral.com/rgc/specification/',
+        },
+      ],
     },
     mount: latticeFigure(transformLattices.rgc),
   },

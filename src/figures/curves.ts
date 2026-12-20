@@ -1,7 +1,7 @@
 import { decodeCamera, encodeCamera } from '../camera-transfers';
 import { encodeTransfer } from '../color-management';
 import { el, slider, toggle } from '../dom';
-import { aces2 } from '../science/aces2';
+import { aces2Srgb } from '../science/aces2';
 import { agx, hable, reinhard } from '../science/tonemap';
 import {
   davinciDecode,
@@ -18,6 +18,7 @@ import {
   codeValue,
   createCanvas,
   css,
+  formatReadout,
   frame,
   INK,
   label,
@@ -288,16 +289,16 @@ function curveFigure<C extends Curve>(options: {
     };
     const update = () => {
       const span = codeSpan(BITS, range);
-      exposureLabel.textContent = `${exposure >= 0 ? '+' : ''}${exposure.toFixed(2)} 档 · 线性 ${options.linear(exposure).toPrecision(4)}`;
+      exposureLabel.textContent = `${formatReadout(exposure, 2, true)} 档 · 线性 ${options.linear(exposure).toPrecision(4)}`;
       for (const row of rows) {
         const c = row.curve;
         if (!visible.has(c.id)) continue;
         const v = sample(c, exposure);
-        row.value.textContent = v.toFixed(4);
+        row.value.textContent = formatReadout(v);
         row.detail.data =
           c.extrapolateAfter !== undefined && exposure > c.extrapolateAfter
-            ? `公式外推 · ${slope(c, exposure).toFixed(4)} 信号/档`
-            : `码值 ${code(v)} · ${(slope(c, exposure) * span).toFixed(1)} 码值/档`;
+            ? `公式外推 · ${formatReadout(slope(c, exposure))} 信号/档`
+            : `码值 ${code(v)} · ${formatReadout(slope(c, exposure) * span, 1)} 码值/档`;
         const extra = options.extra?.(c, exposure, range);
         row.extra.hidden = extra == null;
         row.extra.textContent = extra ?? '';
@@ -313,7 +314,7 @@ function curveFigure<C extends Curve>(options: {
       value: exposure,
       speed: 2.2,
       bounce: true,
-      format: (v) => `${v >= 0 ? '+' : ''}${v.toFixed(2)}`,
+      format: (v) => formatReadout(v, 2, true),
       onChange: (v) => {
         exposure = v;
         update();
@@ -410,7 +411,7 @@ function steepest(value: (stops: number) => number, from: number, to: number) {
   return { stops: best, slope };
 }
 const stopsText = (v: number) =>
-  Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(2)}` : '> 40';
+  Number.isFinite(v) ? formatReadout(v, 2, true) : '> 40';
 
 const HDR_REFERENCE_WHITE = 203; // cd/m²; ITU-R BT.2408, Table 1
 const PQ_GRAY_CARD = 26; // nominal display luminance of an 18% reflectance card
@@ -499,7 +500,7 @@ export const toneCurves: Curve[] = [
     id: 'aces',
     name: 'ACES 2.0',
     color: SERIES[4],
-    value: (x) => encode(aces2([x, x, x])[0]),
+    value: (x) => aces2Srgb([x, x, x])[0],
   },
   {
     id: 'agx',
@@ -660,9 +661,12 @@ const figures: FigureDef[] = [
       '实线是标称信号，虚线是公式外推。竖线 ×0.18 表示各曲线输入白的 18%；PQ 曲线上的方点标出 18% 反射灰卡的标称显示亮度 26 cd/m²。切换 Full / Legal 可读出两种量化范围的码值。',
     grade: 'reference',
     highlight:
-      '拍摄灰卡时，Sony S-Log3 的 18% 反射率对应原生码 420。按 BT.2408 的标称 HDR 制作条件，同一灰卡的显示亮度约为 26 cd/m²，PQ 的 10-bit Full 码约为 389。调色或改变曝光会移动实际落点。斜率图可查看每档分配到多少编码信号。',
+      '18% 灰卡在 S-Log3 中对应原生码 420，在 BT.2408 标称条件下对应 PQ 10-bit Full 码 389。灰卡的标称显示亮度约为 26 cd/m²。调色或改变曝光会移动实际落点。切换到斜率图，观察每档分配到多少编码信号。',
     provenance: {
-      data: '各标准公式；LogC4、S-Log3、DaVinci Intermediate 已对照 Colour Science 0.4.4 验证',
+      method: '独立数值对照',
+      verification:
+        '与 Colour Science 0.4.4 比较编码结果。PQ、HLG、DaVinci Intermediate 的绝对容差为 10⁻¹²，LogC4、S-Log3 为 10⁻⁹。',
+      data: '各标准的传递函数及厂商公布的编码公式。',
       domain:
         '参考灰列中，PQ 采用 BT.2408-7 表 1 的 26 cd/m²，其余曲线取各自参考白输入的 0.18。PQ 参考白为 203 cd/m²。HLG 的场景参考白编码为 75%，表 1 的 HLG 亮度条件为 1000 cd/m² 参考显示器。Log 原生码与 Legal 重映射分列。',
       approximation: 'HLG 只画 OETF，未含系统 gamma 与 OOTF',
@@ -724,11 +728,14 @@ const figures: FigureDef[] = [
       '每条曲线是一种色调映射：横轴为相对 18% 中灰的场景曝光档数，纵轴为 sRGB 编码的显示值。图下方的灰阶条是各曲线在同一曝光范围内的实际输出。',
     grade: 'approximate',
     highlight:
-      '处理中灰、窗外高光或灯具亮部时，可用曲线观察显示对比如何分配。中灰落点影响整体亮度，斜率峰说明对比集中在哪段，肩部压缩高光差异。这里仅比较 R = G = B 的中性输入；饱和灯光的偏色与去饱和需结合「ACES 2.0 输出变换」晶格观察。',
+      '曲线显示中性灰的对比分配，饱和灯光的偏色可对照「ACES 2.0 输出变换」。将曝光游标从中灰移向高光，再切换到斜率图。中灰落点影响整体亮度，斜率峰说明对比集中在哪段，肩部压缩窗外和灯具亮部的差异。',
     provenance: {
+      method: '性质验证',
+      verification:
+        '从 −10 到 +8 EV 每 0.25 档检查四种算子的中性灰输出范围，并核对 ACES 2.0 灰阶的单调性。各彩色样本的对照见对应晶格。',
       data: '各算子公开公式；ACES 2.0 按参考 CTL 实现',
       domain:
-        '单通道中性输入（R = G = B），输出为线性显示值后统一做 sRGB 编码；ACES 2.0 为 Rec.709 D65、100 cd/m² 输出变换',
+        '单通道中性输入（R = G = B）。ACES 2.0 使用 Rec.709 D65、100 cd/m² 的 sRGB-Piecewise 监视器曲线。其他算子对线性显示值做标准 sRGB 编码。',
       approximation:
         'AgX 为 Wrensch 的 6 次多项式近似；Hable 用默认参数（白点 11.2，曝光偏移 ×2）',
       reference:
@@ -764,8 +771,11 @@ const figures: FigureDef[] = [
       '曲线是胶片密度随曝光量对数的变化；三段底色标出趾部、近直线部和肩部，虚线切线的斜率是 γ，两条水平虚线是片基灰雾和最大密度。',
     grade: 'illustrative',
     highlight:
-      '理解电影负片的曝光与反差，可先看曝光量如何变成光学密度：趾部、直线部和肩部承担不同响应。此示意中增大 γ，会让同一密度范围对应的曝光档数减少。纵轴是密度，不是屏幕亮度；它未模拟具体胶片、冲洗或印片 Look。',
+      '在这条示意曲线上增大 γ，同一密度范围对应的曝光档数就会减少。对照趾部、近直线部和肩部，观察曝光如何影响电影负片的光学密度。纵轴以密度计，不能据此读取屏幕亮度。',
     provenance: {
+      method: '教学近似',
+      verification:
+        'γ 是构造曲线拐点处的斜率。跨度按图中约定的两条分界线计算，未用胶片实测数据拟合，也未模拟冲洗或印片 Look。',
       domain: '密度对 log₁₀ 相对曝光量',
       approximation:
         '逻辑斯谛函数构造，不对应任何具体胶片；趾、肩边界取 k·(x − m) = ±1.317；无分色染料密度曲线',

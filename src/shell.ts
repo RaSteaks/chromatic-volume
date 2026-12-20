@@ -1,5 +1,6 @@
 import { displayOverride } from './display';
-import { el, icon } from './dom';
+import { button, el, icon } from './dom';
+import { currentTopic, topics, type Topic } from './topics';
 
 /**
  * Where a figure's code lives: the colour-volume workbench (`volume`) or one
@@ -164,14 +165,19 @@ export const findFigure = (id: string | null) =>
   catalogue.find((figure) => figure.id === id);
 export const stageOf = (id: StageId) => stages.find((s) => s.id === id)!;
 export const figureTitle = (id: string) => findFigure(id)?.title ?? id;
-export function figureHref(id: string) {
+export function figureHref(id: string, topic?: Topic) {
   const params = new URLSearchParams({ fig: id });
+  if (topic?.steps.some((step) => step.figure === id))
+    params.set('topic', topic.id);
   // Carry the requested gamut even when this device needs to fall back to sRGB.
   // Automatic display selection and workbench-only settings stay local.
   if (displayOverride) params.set('display', displayOverride);
   return `/?${params}`;
 }
 export function pushFigureHistory(id: string) {
+  // Restoring a paused step reapplies its figure without leaving its URL.
+  const guide = currentTopic();
+  if (guide && guide.topic.steps[guide.index].figure === id) return;
   const url = new URL(figureHref(id), location.origin);
   url.hash = location.hash;
   if (url.href !== location.href) history.pushState(null, '', url);
@@ -195,9 +201,141 @@ export function requestedFigure(params: URLSearchParams) {
   );
 }
 
-/** Stage links and, on small screens, the current stage's native figure picker. */
-export function stageNav(current: StageId, mobile: HTMLSelectElement) {
-  return el(
+/** Read the rendered figure, independent of the browser's restored form values. */
+function topicPicker(currentFigure: () => string | null) {
+  const dialog = el('dialog', {
+    class: 'topic-dialog',
+    'aria-labelledby': 'topic-title',
+  });
+  const list = el('div', { class: 'topic-list' });
+  dialog.append(
+    el(
+      'div',
+      { class: 'topic-header' },
+      el('h2', { id: 'topic-title' }, '影视专题实验'),
+      button('关闭', () => dialog.close(), { class: 'button subtle' }),
+    ),
+    list,
+  );
+  function showTopics() {
+    const current = currentFigure();
+    list.replaceChildren();
+    for (const topic of topics) {
+      const steps = el('ol');
+      for (const [index, step] of topic.steps.entries()) {
+        const here = step.figure === current;
+        const link = el(
+          'a',
+          {
+            href: figureHref(step.figure, topic),
+            ...(here ? { 'aria-current': 'step' } : {}),
+          },
+          el('span', { class: 'mono' }, index + 1),
+          figureTitle(step.figure),
+          here ? el('span', { class: 'topic-here' }, '当前图例') : null,
+        );
+        steps.append(el('li', {}, link));
+      }
+      const section = el('section', {}, el('h3', {}, topic.question), steps);
+      if (topic.steps.some((step) => step.figure === current))
+        list.prepend(section);
+      else list.append(section);
+    }
+    dialog.showModal();
+    dialog.scrollTop = 0;
+  }
+  const trigger = button('专题', showTopics, { class: 'topic-trigger' });
+  trigger.setAttribute('aria-haspopup', 'dialog');
+  trigger.setAttribute('aria-label', '专题实验');
+  trigger.append(el('span', {}, '实验'), icon('down'));
+  // Avoid restoring an open menu when returning from a step via the page cache.
+  list.addEventListener('click', (event) => {
+    if (event.target instanceof Element && event.target.closest('a'))
+      dialog.close();
+  });
+  return { trigger, dialog };
+}
+
+function topicGuide(
+  topic: Topic,
+  index: number,
+  onSelect: (id: string) => void,
+  onExit: () => void,
+) {
+  const steps = topic.steps;
+  const step = steps[index];
+  const previous = steps[index - 1];
+  const next = steps[index + 1];
+  const task = el('p', { role: 'status' }, step.task);
+  const resume = button('恢复本步', () => {
+    onSelect(step.figure);
+    window.scrollTo(0, 0);
+  });
+  const exit = button(next ? '退出专题' : '完成专题', onExit, {
+    class: next ? 'button subtle' : 'button',
+  });
+  const element = el(
+    'section',
+    { class: 'topic-guide', 'aria-label': topic.question },
+    el(
+      'strong',
+      {},
+      topic.name,
+      el('span', { class: 'mono' }, `${index + 1}/${steps.length}`),
+    ),
+    task,
+    el(
+      'div',
+      { class: 'topic-actions' },
+      previous
+        ? el(
+            'a',
+            {
+              href: figureHref(previous.figure, topic),
+              title: figureTitle(previous.figure),
+              class: 'button subtle',
+            },
+            '上一步',
+          )
+        : null,
+      next
+        ? el(
+            'a',
+            {
+              href: figureHref(next.figure, topic),
+              title: figureTitle(next.figure),
+              class: 'button',
+            },
+            '下一步',
+          )
+        : null,
+      resume,
+      exit,
+    ),
+  );
+  return {
+    element,
+    mark(id: string | null) {
+      const paused = id !== step.figure;
+      task.textContent = paused
+        ? '当前为自定义设置。恢复本步会重新应用图例设置，退出专题可保留当前设置。'
+        : step.task;
+      resume.hidden = !paused;
+      exit.textContent = paused || next ? '退出专题' : '完成专题';
+      for (const link of element.querySelectorAll('a')) link.hidden = paused;
+    },
+  };
+}
+
+/** Keep the task outside the sticky navigation to leave room on short screens. */
+function stageNav(
+  current: StageId,
+  mobile: HTMLSelectElement,
+  currentFigure: () => string | null,
+  topic?: Topic,
+) {
+  const picker = topicPicker(currentFigure);
+  const bar = el(
     'nav',
     { class: 'stage-nav', 'aria-label': '制作流程' },
     ...stages.flatMap((stage, index) => [
@@ -207,7 +345,7 @@ export function stageNav(current: StageId, mobile: HTMLSelectElement) {
       el(
         'a',
         {
-          href: figureHref(stage.groups[0].figures[0].id),
+          href: figureHref(stage.groups[0].figures[0].id, topic),
           class: 'stage-tab',
           'data-stage': stage.id,
           ...(stage.id === current ? { 'aria-current': 'page' } : {}),
@@ -216,12 +354,16 @@ export function stageNav(current: StageId, mobile: HTMLSelectElement) {
       ),
     ]),
     el('label', { class: 'figure-picker' }, '图例', icon('down'), mobile),
+    picker.trigger,
   );
+  const fragment = document.createDocumentFragment();
+  fragment.append(bar, picker.dialog);
+  return fragment;
 }
 
 /**
  * The figures of one stage, as links. Figures the current page can show are
- * selected in place through `onSelect`; the others navigate.
+ * selected in place through `onSelect` outside guided experiments.
  */
 export function figureNav(
   stage: StageId,
@@ -229,6 +371,10 @@ export function figureNav(
   onSelect: (id: string) => void,
 ) {
   const groups = stageOf(stage).groups;
+  // Guided steps can cross stages and renderer modules. Plain links keep
+  // back/forward and direct links on the same figure and instructions.
+  let guide = currentTopic();
+  let current: string | null = null;
   const list = el(
     'nav',
     { class: 'figure-list', 'aria-label': `${stageOf(stage).name}图例` },
@@ -241,14 +387,15 @@ export function figureNav(
           const link = el(
             'a',
             {
-              href: figureHref(entry.id),
+              href: figureHref(entry.id, guide?.topic),
               class: 'figure-link',
               'data-figure': entry.id,
             },
             entry.title,
           );
           link.addEventListener('click', (event) => {
-            if (!local(entry) || event.metaKey || event.ctrlKey) return;
+            if (guide || !local(entry) || event.metaKey || event.ctrlKey)
+              return;
             event.preventDefault();
             onSelect(entry.id);
           });
@@ -260,7 +407,7 @@ export function figureNav(
   // The sticky mobile bar keeps the grouped menu available below the chart.
   const mobile = el(
     'select',
-    { class: 'figure-mobile', 'aria-label': '选择图例' },
+    { class: 'figure-mobile', 'aria-label': '选择图例', autocomplete: 'off' },
     el('option', { value: '', disabled: true, hidden: true }, '自定义设置'),
     ...groups.map((group) =>
       el(
@@ -272,21 +419,51 @@ export function figureNav(
       ),
     ),
   );
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) mobile.value = current ?? '';
+  });
   mobile.addEventListener('change', () => {
     const entry = findFigure(mobile.value)!;
-    if (!local(entry)) {
-      location.assign(figureHref(entry.id));
+    if (guide || !local(entry)) {
+      // Back may restore this exact select from the page cache. Keep the
+      // rendered figure selected until the destination takes over.
+      mobile.value = current ?? '';
+      location.assign(figureHref(entry.id, guide?.topic));
       return;
     }
     onSelect(entry.id);
     // An in-place selection from the readout should reveal the new figure's title.
     window.scrollTo(0, 0);
   });
+  const header = stageNav(stage, mobile, () => current, guide?.topic);
+  let instructions =
+    guide && topicGuide(guide.topic, guide.index, onSelect, exitTopic);
+  if (instructions) header.append(instructions.element);
+
+  function exitTopic() {
+    // Leave in place: a reload would discard custom settings and local LUTs.
+    // Replace the entry so Back never restores a guide in an unguided document.
+    const url = new URL(location.href);
+    url.searchParams.delete('topic');
+    history.replaceState(history.state, '', url);
+    guide = undefined;
+    instructions?.element.remove();
+    instructions = undefined;
+    for (const link of document.querySelectorAll<HTMLAnchorElement>(
+      '.stage-tab, .figure-link, .figure-reference',
+    )) {
+      const params = new URLSearchParams(link.search);
+      const id = params.get('fig');
+      if (id && params.has('topic')) link.setAttribute('href', figureHref(id));
+    }
+  }
   return {
+    header,
     list,
-    mobile,
     /** Mark the current figure; null when the workbench shows a custom setup. */
     mark(id: string | null) {
+      current = id;
+      instructions?.mark(id);
       list.querySelectorAll<HTMLAnchorElement>('.figure-link').forEach((a) => {
         if (a.dataset.figure === id) a.setAttribute('aria-current', 'true');
         else a.removeAttribute('aria-current');
@@ -300,6 +477,7 @@ export function figureNav(
 export function linkReferences(element: HTMLElement) {
   const parts = (element.textContent ?? '').split(/(「[^」]+」)/);
   if (parts.length < 2) return;
+  const guide = currentTopic();
   element.replaceChildren(
     ...parts.flatMap((part) => {
       const name = /^「(.+)」$/.exec(part)?.[1];
@@ -309,7 +487,11 @@ export function linkReferences(element: HTMLElement) {
       if (!name || !id) return [part];
       return [
         '「',
-        el('a', { href: figureHref(id), class: 'figure-reference' }, name),
+        el(
+          'a',
+          { href: figureHref(id, guide?.topic), class: 'figure-reference' },
+          name,
+        ),
         '」',
       ];
     }),

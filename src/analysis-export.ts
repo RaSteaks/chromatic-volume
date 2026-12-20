@@ -1,0 +1,480 @@
+import {
+  canvasSettings,
+  displayChannels,
+  displayGamut,
+  displayName,
+  toDisplay,
+} from './display';
+import { button, el } from './dom';
+import type { CubeLut } from './lut';
+import { lutNodeReport, lutSampleReport } from './lut-diagnostics';
+import { applyStage, clamp, MAX_ZOOM, type LabState } from './model';
+import type { Overlay } from './overlays';
+import { sampleDifference, type SampleSnapshot } from './sample-analysis';
+import { convertColor, getTarget, type ColorTarget } from './targets';
+import { VolumeView, type VolumeData } from './volume';
+
+interface Experiment extends SampleSnapshot {
+  state: LabState;
+  lut: CubeLut | null;
+  shareUrl: string;
+}
+
+interface ExportPlot {
+  data: [VolumeData, VolumeData];
+  selected: number | null;
+  pinned: number | null;
+  clipped: number;
+  losses: number;
+  clamped: number;
+  count: number;
+  sampleNote: string;
+  selectionNote: string;
+}
+
+interface ExportControls {
+  snapshot: () => Experiment;
+  exportPlotData: () => ExportPlot;
+  sourcePlotModel: () => ColorTarget;
+  destinationPlotModel: () => ColorTarget | undefined;
+  axisScale: (model: ColorTarget) => { english: string };
+  visibleOverlays: (model?: ColorTarget) => Overlay[];
+  sharedFitZoom: (
+    panels: VolumeView[],
+    data: VolumeData[],
+    limit: number,
+  ) => number;
+  notify: (message: string) => void;
+  stopRotation: () => void;
+}
+
+type Reading = string | number | boolean | null;
+type Row = Record<string, Reading>;
+
+function comparisonModel(state: LabState) {
+  // Looks always use a common plot, which suppresses any saved comparison.
+  return state.plot === 'native' ? getTarget(state.compare) : undefined;
+}
+
+function sampleRows(experiment: Experiment) {
+  const state = experiment.state;
+  const target = getTarget(state.target);
+  const compare = comparisonModel(state);
+  const plot = state.plot !== 'native' ? getTarget(state.plot) : undefined;
+  const lut = state.target === 'lut' ? experiment.lut : null;
+  const rgb = ['R', 'G', 'B'];
+
+  // Keep the original lattice IDs and values, including out-of-domain points.
+  // Visibility and model validity are independent, machine-readable flags.
+  return experiment.samples.map((sample, i) => {
+    const row: Row = {
+      sample: i + 1,
+      selected: i === experiment.selectedPoint,
+      pinned: i + 1 === state.pinned,
+      visible: experiment.visible?.[i] ?? true,
+      source: state.source,
+      target: state.target,
+      plot: state.plot,
+      [target ? 'morph' : 'strength']: state.strength,
+      display: displayGamut,
+      outside_display: experiment.outsideDisplay[i],
+      outside_hdr_domain: experiment.outsideAppearanceDomain[i] ?? null,
+      conversion_loss: experiment.conversionLoss[i] ?? null,
+    };
+    const add = (prefix: string, point: number[], channels = rgb) => {
+      channels.forEach((name, channel) => {
+        const value = point[channel];
+        row[`${prefix}_${name}`] = Number.isFinite(value) ? value : null;
+      });
+    };
+    add('source', sample);
+    if (compare)
+      add(
+        `compare_${compare.id}`,
+        convertColor(sample, compare, state.source),
+        compare.channels,
+      );
+    if (lut) {
+      row.interpolation = state.interpolation;
+      row.lut_sha256 = state.lutHash;
+      row.domain_clamped = experiment.domainClipped[i];
+      const input = experiment.lutInputs[i];
+      add('lut_input', input);
+      add(
+        'lut_lookup',
+        input.map((value, axis) => clamp(value, lut.min[axis], lut.max[axis])),
+      );
+      // The table returns encoded RGB. The rendered output includes the XYZ
+      // mix, which can differ from the raw table result even in the same gamut.
+      add('lut_output_raw', experiment.targetCoordinates[i]);
+    } else if (state.target === 'stages') {
+      let current = experiment.sourceColors[i];
+      add('stage_input_srgb', current);
+      for (const stage of state.stages) {
+        current = applyStage(current, stage);
+        add(`stage_${stage.id}`, current);
+      }
+    } else {
+      add('target', experiment.targetCoordinates[i], target!.channels);
+    }
+    if (plot) {
+      add(
+        'plot_input',
+        convertColor(sample, plot, state.source),
+        plot.channels,
+      );
+      const endpoint = target
+        ? convertColor(experiment.targetCoordinates[i], plot, target.id)
+        : convertColor(experiment.outputColors[i], plot);
+      add('plot_endpoint', endpoint, plot.channels);
+    }
+    add('output_srgb', experiment.outputColors[i]);
+    add('display_unclipped', toDisplay(experiment.outputColors[i]));
+    add('display_8bit', displayChannels(experiment.outputColors[i]));
+    return row;
+  });
+}
+
+function csvCell(value: Reading) {
+  if (value === null) return '';
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+function experimentFile(experiment: Experiment, format: 'csv' | 'json') {
+  const rows = sampleRows(experiment);
+  if (format === 'csv') {
+    const columns = Object.keys(rows[0]);
+    const lines = [
+      [...columns, 'replay_url'].map(csvCell).join(','),
+      ...rows.map((row, i) =>
+        [...columns.map((key) => row[key]), i === 0 ? experiment.shareUrl : '']
+          .map(csvCell)
+          .join(','),
+      ),
+    ];
+    return new Blob(['\uFEFF', lines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8',
+    });
+  }
+
+  const lut = experiment.state.target === 'lut' ? experiment.lut : null;
+  const data = {
+    version: 1,
+    replayUrl: experiment.shareUrl,
+    selectedSample: experiment.selectedPoint + 1,
+    display: displayGamut,
+    settings: {
+      ...experiment.state,
+      lutHash: lut ? experiment.state.lutHash : '',
+    },
+    analysis: {
+      visibleSamples: experiment.visible?.flatMap((show, i) =>
+        show ? [i + 1] : [],
+      ),
+      domainClipped: experiment.domainClipped,
+      difference: sampleDifference(
+        experiment.state,
+        experiment.selectedPoint,
+        experiment.sourceColors,
+        experiment.outputColors,
+      ),
+    },
+    lut: lut && {
+      name: lut.name,
+      size: lut.size,
+      min: lut.min,
+      max: lut.max,
+      sha256: experiment.state.lutHash || null,
+      nodes: lutNodeReport(lut),
+      samples: lutSampleReport(experiment),
+    },
+    rows,
+  };
+  return new Blob([JSON.stringify(data, null, 2)], {
+    type: 'application/json;charset=utf-8',
+  });
+}
+
+function comparisonImage(
+  controls: ExportControls,
+  experiment: Experiment,
+  plot: ExportPlot,
+) {
+  const state = experiment.state;
+  const source = getTarget(state.source)!;
+  const target = getTarget(state.target);
+  const canvas = document.createElement('canvas');
+  canvas.width = 1600;
+  canvas.height = 900;
+  const ctx = canvas.getContext('2d', canvasSettings)!;
+  ctx.fillStyle = '#161616';
+  ctx.fillRect(0, 0, 1600, 900);
+  ctx.fillStyle = '#efefef';
+  ctx.font = '24px sans-serif';
+  const compared = comparisonModel(state);
+  ctx.fillText(
+    compared ? `COMPARE: ${compared.name}` : `SOURCE: ${source.name}`,
+    40,
+    55,
+  );
+  ctx.fillText(
+    `TARGET: ${target?.name ?? (state.target === 'lut' ? experiment.lut!.name : 'Custom Look')}`,
+    840,
+    55,
+  );
+  const sourcePlot = controls.sourcePlotModel();
+  const rightPlot = controls.destinationPlotModel();
+  ctx.font = '13px sans-serif';
+  ctx.fillText(`PLOT: ${sourcePlot.name}`, 40, 82, 760);
+  ctx.fillText(
+    `PLOT: ${rightPlot?.name ?? '坐标过渡示意（无数值轴）'}`,
+    840,
+    82,
+    720,
+  );
+  // Repaint both panels at the export resolution. The advanced drawer changes
+  // the live canvas height, so copying its bitmap would also copy its crop.
+  const camera = { ...state };
+  const panels = plot.data.map(() => {
+    const surface = document.createElement('canvas');
+    surface.width = 740;
+    surface.height = 640;
+    return new VolumeView(surface, camera);
+  });
+  const omitted = experiment.samples.length - plot.count;
+  // An all-points fit in the live view may be orders of magnitude too small
+  // for the physical subset. Frame that subset afresh at export resolution.
+  camera.zoom = controls.sharedFitZoom(
+    panels,
+    plot.data,
+    omitted ? MAX_ZOOM : state.zoom,
+  );
+  panels.forEach((panel, i) => {
+    panel.draw(plot.data[i], plot.selected, plot.pinned);
+    const x = 40 + i * 800;
+    ctx.drawImage(panel.canvas, x, 92);
+    controls
+      .visibleOverlays(i === 0 ? sourcePlot : rightPlot)
+      .forEach((overlay, j) => {
+        ctx.fillStyle = overlay.color;
+        ctx.fillRect(x, 751 + 22 * j, 16, 2);
+        ctx.fillStyle = '#efefef';
+        ctx.fillText(overlay.name, x + 24, 756 + 22 * j, 695);
+      });
+  });
+  if (state.target === 'lut') {
+    ctx.font = '13px sans-serif';
+    ctx.fillText(
+      `LUT IN: ${state.lutInput.gamut} / ${state.lutInput.gamma} / black ${state.lutInput.black}, white ${state.lutInput.white}`,
+      40,
+      810,
+    );
+    ctx.fillText(
+      `LUT OUT: ${state.lutOutput.gamut} / ${state.lutOutput.gamma} / black ${state.lutOutput.black}, white ${state.lutOutput.white}`,
+      840,
+      810,
+    );
+  }
+  ctx.font = '13px sans-serif';
+  const leftScale = controls.axisScale(sourcePlot).english;
+  const rightScale = rightPlot
+    ? controls.axisScale(rightPlot).english
+    : 'Transition (no numeric axes)';
+  const axisMode =
+    leftScale === rightScale
+      ? rightScale
+      : `left ${leftScale}, right ${rightScale}`;
+  const colorMode =
+    !target && state.preserve ? 'Input tracking' : 'Actual output';
+  const metadata = [
+    `DISPLAY: ${displayName}`,
+    `AXES: ${axisMode}`,
+    `DOTS: ${state.flatColors ? 'Flat' : 'Shaded'}`,
+    `COLORS: ${colorMode}`,
+  ];
+  if (state.target === 'lut')
+    metadata.push(state.interpolation, `DOMAIN clamped: ${plot.clamped}`);
+  if (state.target === 'lut' && state.lutHash)
+    metadata.push(`SHA-256: ${state.lutHash}`);
+  if (target) metadata.push(`Color loss: ${plot.losses}`);
+  ctx.fillText(metadata.join(' | '), 40, 835, 1520);
+  ctx.fillStyle = '#a3a3a3';
+  ctx.font = '16px sans-serif';
+  ctx.fillText(
+    `${plot.count} ${source.name} samples | ${target ? 'Plot morph' : 'Look strength'}: ${Math.round(state.strength * 100)}% | ${target?.white ?? 'RGB response'}`,
+    40,
+    865,
+  );
+  ctx.font = '13px sans-serif';
+  ctx.fillText(
+    `${plot.sampleNote} · 两侧共用缩放 · ${plot.selectionNote} · 图中 ${plot.clipped} 个输出点超出 ${displayName} 显示范围`,
+    40,
+    887,
+    1520,
+  );
+  return canvas;
+}
+
+type Format = 'png' | 'csv' | 'json';
+
+export function analysisDownloads(controls: ExportControls) {
+  const feedback = el('div', {
+    class: 'export-feedback',
+    role: 'status',
+    hidden: true,
+  });
+  const dialog = el('dialog', {
+    class: 'download-dialog',
+    'aria-label': '导出实验',
+  });
+  let previousUrl = '';
+  window.addEventListener('pagehide', (event) => {
+    if (!event.persisted && previousUrl) URL.revokeObjectURL(previousUrl);
+  });
+
+  // Sandboxed pages can silently block downloads. Keep the file and its
+  // matching replay link available for a retry until the next export.
+  function offerFile(file: Blob, format: Format, experiment: Experiment) {
+    if (previousUrl) URL.revokeObjectURL(previousUrl);
+    previousUrl = URL.createObjectURL(file);
+    const label = format.toUpperCase();
+    const image = format === 'png';
+    const download = el(
+      'a',
+      {
+        href: previousUrl,
+        class: 'button',
+        download: `chromatic-volume.${format}`,
+      },
+      `下载 ${label}`,
+    );
+    feedback.hidden = false;
+    feedback.replaceChildren(
+      el(
+        'p',
+        {},
+        image
+          ? '对比图已生成。如果下载未开始，可重试下载或独立打开后导出。导入的 LUT 文件需要重新选择。'
+          : `已导出全部 ${experiment.samples.length} 点。visible 标记筛选结果，空值表示未定义或不适用。`,
+        !image && experiment.state.target === 'lut'
+          ? '复现时请重选原 LUT。'
+          : '',
+      ),
+      download,
+      el(
+        'a',
+        {
+          href: experiment.shareUrl,
+          class: 'button',
+          target: '_blank',
+          rel: 'noopener',
+        },
+        image ? '独立打开后导出' : '打开实验链接',
+      ),
+    );
+    download.click();
+    controls.notify(image ? '对比图已生成' : `${label} 数据已生成`);
+  }
+
+  function exportFile(format: Format) {
+    if (dialog.open) dialog.close();
+    const experiment = controls.snapshot();
+    if (!experiment.outputColors.length) {
+      controls.notify(
+        format === 'png'
+          ? '请先导入 LUT 并指定输入输出色域和 Gamma。'
+          : '请先加载 LUT 并指定两端的色域和 Gamma。',
+      );
+      return;
+    }
+    if (format !== 'png') {
+      offerFile(experimentFile(experiment, format), format, experiment);
+      return;
+    }
+
+    const plot = controls.exportPlotData();
+    if (!plot.count) {
+      controls.notify(
+        '没有符合当前筛选和 PNG 样本范围的点。请调整筛选或高级设置。',
+      );
+      return;
+    }
+    const canvas = comparisonImage(controls, experiment, plot);
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        controls.notify('图像导出失败，请重试。');
+        return;
+      }
+      offerFile(blob, format, experiment);
+    });
+  }
+
+  const exportImage = () => exportFile('png');
+  const replay = el(
+    'a',
+    { class: 'button', target: '_blank', rel: 'noopener' },
+    '打开实验链接',
+  );
+  const linkField = el('input', {
+    type: 'text',
+    readonly: true,
+    'aria-label': '实验链接',
+    hidden: true,
+  });
+  const copyStatus = el('p', { class: 'inspector-hint', role: 'status' });
+  const copyLink = button('复制链接', async () => {
+    try {
+      await navigator.clipboard.writeText(replay.href);
+      copyStatus.textContent = '已复制实验链接。';
+    } catch {
+      linkField.hidden = false;
+      linkField.value = replay.href;
+      linkField.select();
+      copyStatus.textContent = '自动复制不可用，已选中链接，可手动复制。';
+    }
+  });
+  const trigger = button(
+    '导出',
+    () => {
+      controls.stopRotation();
+      replay.href = controls.snapshot().shareUrl;
+      linkField.hidden = true;
+      copyStatus.textContent = '';
+      dialog.showModal();
+    },
+    { class: 'button subtle', icon: 'download' },
+  );
+  dialog.append(
+    el(
+      'div',
+      { class: 'download-title' },
+      el('h2', {}, '导出实验'),
+      button('关闭', () => dialog.close(), { class: 'button subtle' }),
+    ),
+    el(
+      'p',
+      { class: 'inspector-hint' },
+      'PNG 保留当前三维筛选和高级设置中的 HDR 样本范围。数据文件保留全部样本，visible 列标记三维筛选结果。',
+    ),
+    el(
+      'div',
+      { class: 'download-options' },
+      button('PNG 对比图', exportImage),
+      ...(['csv', 'json'] as const).map((format) =>
+        button(`导出 ${format.toUpperCase()}`, () => exportFile(format), {
+          class: 'button subtle',
+        }),
+      ),
+    ),
+    el(
+      'p',
+      { class: 'inspector-hint' },
+      '实验链接记录当前取样、切片和处理参数。支持 SHA-256 时链接会保留 LUT 文件指纹，复现时需重新选择原文件。',
+    ),
+    el('div', { class: 'download-links' }, copyLink, replay),
+    linkField,
+    copyStatus,
+  );
+  return { trigger, dialog, feedback, exportImage };
+}

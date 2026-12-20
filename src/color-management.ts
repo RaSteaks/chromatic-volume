@@ -5,7 +5,7 @@ import {
   encodeCamera,
 } from './camera-transfers';
 import Color from 'colorjs.io';
-import type { Vec3 } from './model';
+import { mixChannels, type Vec3 } from './model';
 import { applyLut, type CubeLut, type Interpolation } from './lut';
 
 export const gamuts = [
@@ -190,11 +190,11 @@ export function decodeRgb(rgb: Vec3, encoding: LutEncoding): Vec3 {
       encoding.white,
     ),
   ) as Vec3;
-  return new Color(encoding.gamut, linear).to('xyz-d65').coords as Vec3;
+  return Color.Space.get(encoding.gamut).to('xyz-d65', linear) as Vec3;
 }
 export function encodeRgb(xyz: Vec3, encoding: LutEncoding): Vec3 {
   if (!encoding.gamma) throw new Error('请指定 LUT Gamma。');
-  const linear = new Color('xyz-d65', xyz).to(encoding.gamut).coords as Vec3;
+  const linear = Color.Space.get('xyz-d65').to(encoding.gamut, xyz) as Vec3;
   return linear.map((value) =>
     encodeTransfer(
       value,
@@ -215,14 +215,11 @@ export function managedLut(
   const encodedInput = encodeRgb(xyz, input);
   const encodedOutput = applyLut(encodedInput, lut, interpolation);
   const outputXyz = decodeRgb(encodedOutput, output);
-  // Mix in one common linear-light space, never between unrelated encoded triplets.
-  const mixed = xyz.map(
-    (value, index) => value + (outputXyz[index] - value) * strength,
-  ) as Vec3;
+  // The workbench retains the full endpoint for later linear-light mixes.
   return {
     input: encodedInput,
     output: encodedOutput,
-    xyz: mixed,
+    xyz: strength === 1 ? outputXyz : mixChannels(xyz, outputXyz, strength),
     clipped: encodedInput.some(
       (v, i) => v < lut.min[i] - 1e-7 || v > lut.max[i] + 1e-7,
     ),

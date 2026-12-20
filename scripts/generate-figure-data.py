@@ -245,6 +245,28 @@ zcam = colour.XYZ_to_ZCAM(
     surround=colour.VIEWING_CONDITIONS_ZCAM["Average"],
     compute_H=False,
 )
+# Vary the white, background and surround separately for the workbench's
+# D65-relative correlates. Keep the stimulus fixed across changes.
+viewing_cases = []
+for peak, adapting, background, name in [
+    (203, 40.6, 40.6, "Average"),
+    (100, 40.6, 40.6, "Average"),
+    (100, 40.6, 20, "Average"),
+    (100, 40.6, 20, "Dim"),
+    (100, 5, 20, "Dim"),
+    (1000, 200, 200, "Dark"),
+]:
+    surround = colour.VIEWING_CONDITIONS_ZCAM[name]
+    sample = colour.XYZ_to_ZCAM(
+        np.array([0.3, 0.2, 0.1]) * peak, d65_xyz * peak,
+        L_A=adapting, Y_b=background, surround=surround, compute_H=False,
+    )
+    viewing_cases.append({
+        "whiteLuminance": peak, "adaptingLuminance": adapting,
+        "backgroundLuminance": background,
+        "surround": {"F_s": surround.F_s, "F": surround.F},
+        "expected": [float(sample.J), float(sample.C), float(sample.h)],
+    })
 with colour.domain_range_scale("ignore"):
     jzazbz = colour.XYZ_to_Jzazbz(xyz * white_luminance)
 
@@ -290,6 +312,22 @@ cct_ohno = [
     for xy in cct_xy
 ]
 
+# Independent off-locus pairs, including both ends of the supported CCT range.
+# Estimate the normal with a centred five-point stencil over Colour's spectra.
+# The browser instead differentiates the spectral integral analytically.
+isotherms = []
+for kelvin in [1000, 2000, 4000, 5600, 6504, 10000, 50000, 99999, 100000]:
+    temperatures_nearby = kelvin * (1 + np.arange(-2, 3) * 0.0005)
+    spectra = colour.colorimetry.planck_law(
+        locus_observer.wavelengths * 1e-9, temperatures_nearby
+    )
+    uv = colour.xy_to_UCS_uv(colour.XYZ_to_xy(spectra.T @ locus_observer.values))
+    tangent = uv[0] - 8 * uv[1] + 8 * uv[3] - uv[4]
+    normal = np.array([tangent[1], -tangent[0]]) / np.linalg.norm(tangent)
+    for duv in [0.02, -0.02]:
+        point = uv[2] + duv * normal
+        isotherms.append({"kelvin": kelvin, "duv": duv, "uv": point.tolist()})
+
 # Samples of each linear 9³ cube that fall outside the optimal colour solid
 # (illuminant E, adapted from D65 with Bradford). Quoted in the volume figures.
 from itertools import product as _product  # noqa: E402
@@ -331,6 +369,7 @@ write(
         "xyz": xyz.tolist(),
         "zcam": {
             "whiteLuminance": white_luminance,
+            "viewings": viewing_cases,
             "J": np.asarray(zcam.J).tolist(),
             "C": np.asarray(zcam.C).tolist(),
             "h": np.asarray(zcam.h).tolist(),
@@ -367,6 +406,7 @@ write(
             "xy": cct_xy,
             "cct": [value[0] for value in cct_ohno],
             "duv": [value[1] for value in cct_ohno],
+            "isotherms": isotherms,
         },
         "d65xy": colour.XYZ_to_xy(colour.sd_to_XYZ(d65, cmfs, method="Integration")).tolist(),
     },

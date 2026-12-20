@@ -1,4 +1,5 @@
 import './style.css';
+import './topics.css';
 import { button, el } from './dom';
 import { requestedFigure } from './shell';
 
@@ -50,9 +51,9 @@ if (path === '/' || preview) {
       // A shared workbench state (`?state=`) always opens the workbench.
       const figure = params.has('state') ? null : requestedFigure(params);
       if (figure && figure.module !== 'volume') {
-        // Both the page shell and the stage's figure modules load within the timeout.
+        // Only the shell and the requested figure's module block first paint.
         const { loadFigures, mountFigures } = await import('./figures/page');
-        const defs = await loadFigures(figure.stage);
+        const defs = await loadFigures(figure.module);
         if (!timedOut) mountFigures(figure.stage, figure.id, defs);
       } else {
         const { mountLab } = await import('./main');

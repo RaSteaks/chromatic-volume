@@ -65,8 +65,6 @@ const wrap360 = (hue: number) => {
   const y = hue % 360;
   return y < 0 ? y + 360 : y;
 };
-const hueIndex = (hue: number, size: number) =>
-  Math.trunc((wrap360(hue) / 360) * size);
 
 // CAM parameters
 const REF_LUMINANCE = 100;
@@ -88,7 +86,6 @@ const CHROMA_EXPAND_THR = 0.5;
 
 // Gamut compression
 const SMOOTH_CUSPS = 0.12;
-const SMOOTH_M = 0.27;
 const CUSP_MID_BLEND = 1.3;
 const FOCUS_GAIN_BLEND = 0.3;
 const FOCUS_DISTANCE = 1.35;
@@ -220,6 +217,8 @@ function initTonescale(peak: number) {
   };
 }
 type Tonescale = ReturnType<typeof initTonescale>;
+const SDR_PEAK = 100;
+const SDR_TONESCALE = initTonescale(SDR_PEAK);
 /** Scene-linear value → display luminance in cd/m². */
 function tonescaleFwd(x: number, ts: Tonescale) {
   const f = ts.m_2 * (Math.max(0, x) / (x + ts.s_2)) ** ts.g;
@@ -241,13 +240,14 @@ interface ODTParams {
   midJ: number;
   focusDist: number;
   lowerHullGammaInv: number;
+  /** Rows of (J, smoothed M, 1/γ) at the nonuniform hue nodes. */
   cusps: Vec3[];
   hues: Float64Array;
-  upperHullGammaInv: Float64Array;
 }
 
 function reachMFromTable(h: number, table: Float64Array) {
-  const base = hueIndex(h, TABLE);
+  // A tiny negative angle can round to exactly 360° when wrapped.
+  const base = Math.min(Math.floor(h), TABLE - 1);
   return lerp(table[base + BASE], table[base + BASE + 1], h - base);
 }
 
@@ -441,13 +441,13 @@ function hueGamut(h: number, p: ODTParams): HueGamut {
   const i = hueInterval(h, p.hues);
   const lo = p.cusps[i - 1],
     hi = p.cusps[i];
-  const t = (h - lo[2]) / (hi[2] - lo[2]);
+  const t = (h - p.hues[i - 1]) / (p.hues[i] - p.hues[i - 1]);
   const cusp: [number, number] = [lerp(lo[0], hi[0], t), lerp(lo[1], hi[1], t)];
   return {
     cusp,
     // Corner hues make these intervals nonuniform. OCIO 2.6 interpolates the
     // upper-hull exponent with the same fractional weight as cusp J and M.
-    gammaTopInv: lerp(p.upperHullGammaInv[i - 1], p.upperHullGammaInv[i], t),
+    gammaTopInv: lerp(lo[2], hi[2], t),
     focusJ: focusJFor(cusp[0], p.midJ, p.limitJMax),
     threshold: lerp(cusp[0], p.limitJMax, FOCUS_GAIN_BLEND),
   };
@@ -513,27 +513,17 @@ const cubeCorner = (corner: number): Vec3 => [
   (corner + 3) % CORNERS < 3 ? 1 : 0,
 ];
 
-/** Arrange six corners into a hue cycle, lowest hue at [1], wrapped ends. */
-function cycle<T>(
-  items: T[],
-  hueOf: (item: T) => number,
-  wrap: (item: T, offset: number) => T,
+// The limiting and reach gamuts each contribute six mandatory hue nodes.
+function sortedCubeHues(
+  p: Pick<ODTParams, 'peak' | 'limitJMax' | 'ts' | 'limit' | 'reach'>,
 ) {
-  let min = 0;
-  items.forEach((item, i) => {
-    if (hueOf(item) < hueOf(items[min])) min = i;
-  });
-  const rotated = items.map((_, i) => items[(i + min) % CORNERS]);
-  return [wrap(rotated[CORNERS - 1], -360), ...rotated, wrap(rotated[0], 360)];
-}
-const wrapJMh = (v: Vec3, offset: number): Vec3 => [v[0], v[1], v[2] + offset];
-
-function reachCorners(p: ODTParams): Vec3[] {
-  // Scale each corner along its RGB direction until J reaches limit J max,
-  // searching on the achromatic response A to avoid the inverse model.
+  const hues = new Set<number>();
   const limitA = jToAchromatic(p.limitJMax);
-  const corners = Array.from({ length: CORNERS }, (_, i) => {
+  for (let i = 0; i < CORNERS; i++) {
     const direction = cubeCorner(i);
+    const limiting = scale(p.peak / REF_LUMINANCE, direction);
+    hues.add(rgbToJMh(limiting, p.limit)[2]);
+    // Find the point on this AP1 ray at the limiting achromatic response.
     let lower = 0,
       upper = p.ts.forwardLimit;
     while (upper - lower > 1e-3) {
@@ -541,43 +531,9 @@ function reachCorners(p: ODTParams): Vec3[] {
       if (rgbToAab(scale(test, direction), p.reach)[0] < limitA) lower = test;
       else upper = test;
     }
-    return rgbToJMh(scale(upper, direction), p.reach);
-  });
-  return cycle(corners, (v) => v[2], wrapJMh);
-}
-
-function limitingCorners(p: ODTParams) {
-  const corners = Array.from({ length: CORNERS }, (_, i) => {
-    const rgb = scale(p.peak / REF_LUMINANCE, cubeCorner(i));
-    return { rgb, jmh: rgbToJMh(rgb, p.limit) };
-  });
-  return cycle(
-    corners,
-    (c) => c.jmh[2],
-    (c, offset) => ({ rgb: c.rgb, jmh: wrapJMh(c.jmh, offset) }),
-  );
-}
-
-function sortedCubeHues(reach: Vec3[], limit: Vec3[]) {
-  const hues: number[] = [];
-  let r = 1,
-    l = 1;
-  while (r < CORNERS + 1 || l < CORNERS + 1) {
-    const reachHue = reach[r][2],
-      limitHue = limit[l][2];
-    if (reachHue === limitHue) {
-      hues.push(reachHue);
-      r++;
-      l++;
-    } else if (reachHue < limitHue) {
-      hues.push(reachHue);
-      r++;
-    } else {
-      hues.push(limitHue);
-      l++;
-    }
+    hues.add(rgbToJMh(scale(upper, direction), p.reach)[2]);
   }
-  return hues;
+  return [...hues].sort((a, b) => a - b);
 }
 
 // Sample hues as uniformly as possible while hitting every cube corner hue.
@@ -621,49 +577,8 @@ function buildHueTable(sorted: number[]) {
   return table;
 }
 
-// Bisect along the cube edge between the two corners that bracket the hue.
-function displayCusp(
-  hue: number,
-  corners: { rgb: Vec3; jmh: Vec3 }[],
-  p: JMhParams,
-): [number, number] {
-  let upper = 1;
-  while (upper < corners.length - 1 && !(corners[upper].jmh[2] > hue)) upper++;
-  const lower = upper - 1;
-  if (corners[lower].jmh[2] === hue)
-    return [corners[lower].jmh[0], corners[lower].jmh[1]];
-  const from = corners[lower].rgb,
-    to = corners[upper].rgb;
-  const at = (t: number) =>
-    rgbToJMh(from.map((v, i) => lerp(v, to[i], t)) as Vec3, p);
-  let lowT = 0,
-    highT = 1;
-  while (highT - lowT > 1e-7) {
-    const t = (lowT + highT) / 2;
-    const h = at(t)[2];
-    if (h < corners[lower].jmh[2]) highT = t;
-    else if (h >= corners[upper].jmh[2]) lowT = t;
-    else if (h > hue) highT = t;
-    else lowT = t;
-  }
-  const JMh = at((lowT + highT) / 2);
-  return [JMh[0], JMh[1]];
-}
-
-function buildCuspTable(hues: Float64Array, p: ODTParams): Vec3[] {
-  const corners = limitingCorners(p);
-  const table: Vec3[] = new Array(TOTAL);
-  for (let i = BASE; i < TOTAL; i++) {
-    const [J, M] = displayCusp(hues[i], corners, p.limit);
-    table[i] = [J, M * (1 + SMOOTH_M * SMOOTH_CUSPS), hues[i]];
-  }
-  table[0] = [table[TABLE][0], table[TABLE][1], hues[0]];
-  table[BASE + TABLE] = [table[BASE][0], table[BASE][1], hues[BASE + TABLE]];
-  return table;
-}
-
 // Reach-gamut (AP1) colourfulness at limit J max for each whole-degree hue.
-function buildReachTable(p: ODTParams) {
+function buildReachTable(p: Pick<ODTParams, 'limitJMax' | 'reach'>) {
   const table = new Float64Array(TOTAL);
   const outside = (M: number, hue: number) =>
     jmhToRgb([p.limitJMax, M, hue], p.reach).some((v) => v < 0);
@@ -688,22 +603,21 @@ function buildReachTable(p: ODTParams) {
 }
 
 function initODT(): ODTParams {
-  // Near white, matrix rounding can flip the binary search for a whole hue
-  // interval. Use the fitted exponents of this specific OCIO 2.6 preset.
-  // Wrap the nominal entries just like the locally computed cusp table.
-  const peak = 100;
-  const upperHullGammaInv = new Float64Array(TOTAL);
-  upperHullGammaInv.set(rec709Preset.upperHullGammaInv, BASE);
-  upperHullGammaInv[0] = upperHullGammaInv[TABLE];
-  upperHullGammaInv[BASE + TABLE] = upperHullGammaInv[BASE];
+  // OCIO fits the upper hull to these exact cusp coordinates. Recover the
+  // float32 texture coefficients together, then use double precision for
+  // hue placement, interpolation and the per-sample transform.
+  const peak = SDR_PEAK;
+  const rows = rec709Preset.gamutCusps.map(
+    (row) => row.map(Math.fround) as Vec3,
+  );
   const input = initJMh(AP0);
-  const ts = initTonescale(peak);
+  const ts = SDR_TONESCALE;
   const p = {
     peak,
     input,
     reach: initJMh(AP1),
     limit: initJMh(REC709),
-    upperHullGammaInv,
+    cusps: [rows[TABLE - 1], ...rows, rows[0]],
     ts,
     limitJMax: yToJ(peak, input),
     sat: Math.max(
@@ -718,38 +632,24 @@ function initODT(): ODTParams {
     focusDist:
       FOCUS_DISTANCE + FOCUS_DISTANCE * FOCUS_DISTANCE_SCALING * ts.logPeak,
     lowerHullGammaInv: 1 / (1.14 + 0.07 * ts.logPeak),
-  } as ODTParams;
-  p.reachM = buildReachTable(p);
-  p.hues = buildHueTable(
-    sortedCubeHues(
-      reachCorners(p),
-      limitingCorners(p).map((c) => c.jmh),
-    ),
-  );
-  p.cusps = buildCuspTable(p.hues, p);
-  return p;
+  };
+  return {
+    ...p,
+    reachM: buildReachTable(p),
+    hues: buildHueTable(sortedCubeHues(p)),
+  };
 }
 
 // Linear Rec.709 (D65) → ACES2065-1 (AP0, ACES white), Bradford adaptation,
 // as the ACES "Linear Rec.709 (sRGB)" colour space conversion.
 const ACES_WHITE = xyToXYZ(AP0.white);
 const D65_WHITE = xyToXYZ(REC709.white);
-const XYZ_TO_AP0 = invert(
-  primariesMatrix([AP0.red, AP0.green, AP0.blue], AP0.white),
-);
-const REC709_TO_XYZ = primariesMatrix(
-  [REC709.red, REC709.green, REC709.blue],
-  REC709.white,
-);
-const toAP0 = (rgb: Vec3) => {
-  const xyz = REC709_TO_XYZ.map(
-    (row) => row[0] * rgb[0] + row[1] * rgb[1] + row[2] * rgb[2],
-  ) as Vec3;
-  const adapted = bradford(xyz, D65_WHITE, ACES_WHITE);
-  return XYZ_TO_AP0.map(
-    (row) => row[0] * adapted[0] + row[1] * adapted[1] + row[2] * adapted[2],
-  ) as Vec3;
-};
+// With fixed whites the whole conversion is linear. Adapt the three
+// primary vectors once; each row is the AP0 image of a Rec.709 primary.
+const XYZ_TO_AP0 = invert(rgbToXyz(AP0));
+const REC709_TO_AP0 = rgbToXyz(REC709).map((primary) =>
+  vm(bradford(primary, D65_WHITE, ACES_WHITE), XYZ_TO_AP0),
+) as Mat3;
 const AP0_TO_AP1 = product(rgbToXyz(AP0), invert(rgbToXyz(AP1)));
 const AP1_TO_AP0 = invert(AP0_TO_AP1);
 
@@ -768,7 +668,34 @@ export function aces2OutputFromAP0(aces: Vec3): Vec3 {
 
 /** Linear Rec.709 scene → linear Rec.709 display (0–1, clamped). */
 export function aces2(rgb: Vec3): Vec3 {
-  return aces2OutputFromAP0(toAP0(rgb)).map((v) =>
+  // D65 neutral Rec.709 adapts to the ACES neutral axis (M = 0), so
+  // both chroma operations are identities. The tone-curve plot needs
+  // only this scalar path and can skip building the 360-hue tables.
+  if (rgb[0] === rgb[1] && rgb[1] === rgb[2]) {
+    const input = Math.min(Math.max(rgb[0], 0), SDR_TONESCALE.forwardLimit);
+    const value = Math.min(
+      tonescaleFwd(input, SDR_TONESCALE) / REF_LUMINANCE,
+      1,
+    );
+    return [value, value, value];
+  }
+  return aces2OutputFromAP0(vm(rgb, REC709_TO_AP0)).map((v) =>
     Math.min(Math.max(v, 0), 1),
+  ) as Vec3;
+}
+
+// Lib.Academy.DisplayEncoding moncurve_r joins the linear toe tangentially
+// to the power curve. Keep this specific to the ACES sRGB-Piecewise preset:
+// CSS sRGB, ordinary LUTs and the other tone maps use the rounded IEC knee.
+const GAMMA = 2.4;
+const OFFSET = 0.055;
+const CODE_BREAK = OFFSET / (GAMMA - 1);
+const LINEAR_BREAK = ((CODE_BREAK + OFFSET) / (1 + OFFSET)) ** GAMMA;
+const TOE_SLOPE = CODE_BREAK / LINEAR_BREAK;
+
+/** Linear Rec.709 scene → ACES 2.0 Rec.709-D65 100 nit sRGB-Piecewise codes. */
+export function aces2Srgb(rgb: Vec3): Vec3 {
+  return aces2(rgb).map((v) =>
+    v < LINEAR_BREAK ? v * TOE_SLOPE : (1 + OFFSET) * v ** (1 / GAMMA) - OFFSET,
   ) as Vec3;
 }

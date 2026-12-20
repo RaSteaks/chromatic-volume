@@ -7,7 +7,7 @@
   --canvas: #161616;
   --raised: #2c2c2c;
   --text: #efefef;
-  --muted: #a3a3a3;
+  --muted: #b3b3b3;
   --accent: #b6a0f4;
   --accent-ink: #211833;
   --accent-wash: #b6a0f41c;
@@ -401,7 +401,7 @@ main {
   overflow: clip;
   background: var(--surface);
 }
-/* The pipeline is the only navigation: 拍摄 → 调色 → 交付. */
+/* Production stages and the guided experiment picker. */
 .stage-nav {
   display: flex;
   align-items: center;
@@ -529,7 +529,7 @@ main {
   letter-spacing: -0.01em;
 }
 .figure-conditions {
-  font: var(--text-label)/1.6 var(--font-mono);
+  font: var(--text-ui)/1.6 var(--font-mono);
   color: var(--muted);
 }
 /* Reading line: what the drawing shows, directly above it. */
@@ -715,6 +715,27 @@ main {
   line-height: 1.75;
   color: var(--text);
 }
+.figure-principle > summary {
+  list-style: none;
+}
+.figure-principle > summary::-webkit-details-marker {
+  display: none;
+}
+.figure-principle > summary::after {
+  content: '展开原理 ＋';
+  margin-left: 0.5em;
+  white-space: nowrap;
+  color: var(--accent);
+  font-size: var(--text-ui);
+}
+.figure-principle[open] > summary::after {
+  content: '收起原理 −';
+}
+.figure-principle > p {
+  font-size: var(--text-small);
+  color: #c9c9c9;
+  margin-top: 8px;
+}
 .figure-reference {
   color: var(--accent);
   text-decoration: underline;
@@ -756,8 +777,10 @@ main {
 }
 .readout-grid {
   display: grid;
-  gap: 4px 12px;
-  font: var(--text-label) var(--font-mono);
+  gap: 5px 8px;
+  min-width: 0;
+  overflow-x: auto;
+  font: var(--text-ui)/1.45 var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 .readout-grid > span {
@@ -785,7 +808,8 @@ main {
 }
 .readout-list span {
   font-family: var(--font-mono);
-  font-size: var(--text-label);
+  font-size: var(--text-ui);
+  font-variant-numeric: tabular-nums;
 }
 .readout-list .muted {
   font-family: var(--font-body);
@@ -864,7 +888,7 @@ main {
   border-radius: 2px;
 }
 .curve-table code {
-  font: var(--text-label) var(--font-mono);
+  font: var(--text-small) var(--font-mono);
 }
 /* Data sources, conversion routes and approximations: one click away. */
 .source-details {
@@ -886,7 +910,7 @@ main {
   grid-template-columns: auto minmax(0, 1fr);
   gap: 8px 12px;
   margin-top: 12px;
-  font-size: var(--text-label);
+  font-size: var(--text-ui);
   line-height: 1.75;
 }
 .figure-provenance dt {
@@ -896,6 +920,7 @@ main {
 .figure-provenance dd {
   margin: 0;
   color: #cbcbcb;
+  overflow-wrap: anywhere;
 }
 .figure-source-links {
   display: grid;
@@ -907,7 +932,7 @@ main {
 }
 .inspector-hint {
   margin: 12px 0;
-  font-size: var(--text-label);
+  font-size: var(--text-ui);
   line-height: 1.8;
   color: var(--muted);
 }
@@ -949,6 +974,80 @@ main {
 }
 
 /* ---------------------------------------------------- colour-volume lab */
+.volume-actions,
+.download-title,
+.download-links,
+.download-options {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.download-dialog input {
+  margin-top: 8px;
+  width: 100%;
+  padding: 7px;
+  font: var(--text-ui) var(--font-mono);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+.download-dialog [role='status']:empty {
+  display: none;
+}
+.volume-actions {
+  margin-left: auto;
+}
+.volume-actions .button {
+  color: #d5d5d5;
+  padding-inline: 7px;
+}
+.download-dialog {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 18px;
+  width: min(408px, 100% - 28px);
+}
+.download-dialog::backdrop {
+  background: #0009;
+}
+.download-title {
+  justify-content: space-between;
+}
+.download-title h2 {
+  font-size: var(--text-lead);
+}
+.download-options .button {
+  color: var(--text);
+  background: var(--raised);
+  flex-grow: 1;
+}
+.volume-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(216px, 32%);
+  gap: 16px;
+  padding: 12px 22px 16px;
+  border-top: 1px solid var(--border);
+}
+.section-controls {
+  align-self: center;
+  font-size: var(--text-small);
+}
+.section-controls [role='status'] {
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.section-plot {
+  position: relative;
+  min-height: 300px;
+}
+.section-plot canvas {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+}
 .volume-pair {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -987,6 +1086,9 @@ main {
   text-overflow: ellipsis;
 }
 .volume-panel canvas {
+  /* Short desktop panels (slice, settings or both) must still fit the
+     rotated unit cube, including the dot radius at the default zoom. */
+  --volume-height-scale: 0.51;
   flex: 1;
   height: 0;
   min-height: 0;
@@ -997,8 +1099,8 @@ main {
   height: 30px;
   flex-shrink: 0;
   padding: 0 18px;
-  font: var(--text-label) var(--font-mono);
-  color: #9e9e9e;
+  font: var(--text-ui) var(--font-mono);
+  color: var(--muted);
 }
 .empty-target {
   position: absolute;
@@ -1053,15 +1155,38 @@ main {
 .volume-controls .step-note {
   margin-left: auto;
 }
-/* Everything beyond the curated figure, folded away until asked for. */
-.advanced {
+/* Keep the short analysis controls alongside the closed settings drawer. */
+.volume-tools {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   border-top: 1px solid var(--hairline);
+}
+.advanced,
+.analysis-strip {
+  grid-area: 1 / 1;
+}
+.analysis-strip {
+  display: flex;
+  gap: 8px 14px;
+  margin: 0 22px 0 120px;
+  align-self: start;
+  align-items: center;
+  min-height: 48px;
+  z-index: 1;
+}
+.isolation-status {
+  color: var(--accent);
+  font-size: var(--text-ui);
+}
+.analysis-strip .figure-select:last-child {
+  margin-left: auto;
 }
 .advanced > summary {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 40px;
+  width: 110px;
+  min-height: 48px;
   padding: 0 22px;
   font-size: var(--text-ui);
   color: var(--muted);
@@ -1135,7 +1260,8 @@ main {
 .sample-selector {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 6px;
+  flex-wrap: wrap;
   font-size: var(--text-ui);
 }
 .sample-selector input {
@@ -1148,17 +1274,28 @@ main {
   color: var(--text);
   font: var(--text-ui) var(--font-mono);
 }
-.sample-selector output {
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.sample-selector .button {
+  padding-inline: 6px;
+}
+#pin-sample {
   margin-left: auto;
-  font-size: var(--text-label);
-  color: var(--accent);
 }
 .coordinate-inspector > code,
-#lut-input-values {
+#lut-input-values,
+#stage-values {
   display: block;
   margin: 8px 0 16px;
-  font-size: var(--text-label);
+  font-size: var(--text-ui);
   color: #d5d5d5;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .coordinate-inspector > .eyebrow {
@@ -1182,8 +1319,94 @@ main {
 }
 #coordinate-values dd {
   margin: 0;
-  font: var(--text-small) var(--font-mono);
+  font: var(--text-body) var(--font-mono);
   color: var(--accent);
+}
+#coordinate-values.paired > div {
+  display: grid;
+  grid-template-columns: 3em minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px;
+}
+#coordinate-values.paired dd {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+#coordinate-values.paired dd:first-of-type {
+  color: var(--text);
+}
+#coordinate-values .pair-columns {
+  background: transparent;
+  padding-block: 0;
+}
+#sample-comparison {
+  margin-top: 14px;
+}
+.pair-head,
+.pair-head span,
+.sample-pair {
+  display: flex;
+  align-items: center;
+  font-size: var(--text-ui);
+  gap: 6px;
+}
+.pair-head,
+.sample-pair {
+  justify-content: space-between;
+  margin: 6px 0;
+}
+.sample-presets {
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  margin: 10px -2px 2px;
+}
+.sample-chip {
+  background: transparent;
+  padding: 5px 3px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  min-height: var(--touch-size, 32px);
+}
+.sample-chip:hover {
+  background: var(--raised);
+}
+.sample-chip[aria-pressed='true'] {
+  border-color: var(--text);
+}
+.sample-chip i,
+.pair-head i {
+  display: block;
+  box-shadow: inset 0 0 0 1px #ffffff25;
+  border-radius: 3px;
+  height: 18px;
+}
+.pair-head i {
+  width: 22px;
+}
+.sample-examples small {
+  font-size: var(--text-label);
+  line-height: 1.7;
+  color: var(--muted);
+}
+.sample-pair .button {
+  padding-inline: 0;
+  color: var(--accent);
+}
+.primary-readings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.primary-readings > .segment {
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  flex-wrap: wrap;
+  gap: 3px;
+  background: var(--background);
+  padding-inline: 2px;
+}
+.primary-readings span {
+  color: var(--text);
 }
 .sample-swatches {
   display: grid;
@@ -1213,6 +1436,16 @@ main {
   margin-bottom: 0;
 }
 /* LUT and teaching-stage inspectors. */
+.lut-binding {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: var(--text-ui);
+  color: var(--muted);
+}
 .encoding-controls {
   margin: 16px 0;
   padding: 12px;
@@ -1569,6 +1802,28 @@ main {
   }
 }
 /* Touch controls share their target size across phone orientations and tablets. */
+@media (max-width: 840px) {
+  .analysis-strip {
+    margin: 0;
+    gap: 6px 12px;
+    padding: 6px var(--gutter, 22px);
+    grid-area: 1 / 1;
+    flex-wrap: wrap;
+  }
+  .analysis-strip select {
+    max-width: 45vw;
+  }
+  .advanced {
+    grid-area: 2 / 1;
+  }
+  .advanced > summary {
+    width: 100%;
+  }
+  .volume-section {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline: var(--gutter, 22px);
+  }
+}
 @media (max-width: 960px), (pointer: coarse) {
   :root {
     --touch-size: 44px;
@@ -1713,6 +1968,19 @@ main {
   .figure-title-row {
     flex-wrap: nowrap;
     gap: 4px 10px;
+  }
+  .volume-lab .figure-title-row {
+    flex-wrap: wrap;
+    align-items: center;
+  }
+  .volume-actions .button {
+    padding-inline: 4px;
+  }
+  .sample-presets {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .sample-chip:nth-child(n + 7) {
+    grid-column: span 2;
   }
   .figure-conditions {
     font-size: 0.78rem;

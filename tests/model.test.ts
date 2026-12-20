@@ -78,10 +78,15 @@ describe('teaching stages', () => {
     expect(new Set(points.map(String)).size).toBe(729);
   });
   test('opponent coordinates round-trip; neutral controls leave colors unchanged', () => {
+    const stages = createStages();
+    stages.find((stage) => stage.id === 'skew')!.values.hue = 45;
+    stages.find((stage) => stage.id === 'bleach')!.values.pivot = 0.7;
     for (const input of createSamples(5)) {
       close(toRgb(toOpponent(input)), input, 12);
-      close(transform(input, createStages(), 1), input, 12);
+      expect(transform(input, stages, 1)).toEqual(input);
     }
+    const halfCodes: Vec3 = [1 / 6, 0.5, 5 / 6];
+    expect(transform(halfCodes, stages, 0.8)).toEqual(halfCodes);
   });
   test.each(
     definitions.map((definition) => [definition.id, definition] as const),

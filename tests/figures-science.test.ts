@@ -26,9 +26,10 @@ import {
   pulseXYZ,
   reflectanceToXYZ,
   WAVELENGTHS,
+  uvToXy,
   xyToUv,
 } from '../src/science/spectral';
-import { aces2, aces2OutputFromAP0 } from '../src/science/aces2';
+import { aces2, aces2OutputFromAP0, aces2Srgb } from '../src/science/aces2';
 import aces2Reference from './reference/aces2.json' with { type: 'json' };
 import { agx, hable, reinhard } from '../src/science/tonemap';
 import {
@@ -39,7 +40,7 @@ import {
   pqDecode,
   pqEncode,
 } from '../src/science/transfer';
-import { xyzToZcam, zcamToXyz } from '../src/science/zcam';
+import { xyzToZcam, zcamToXyz, ZCAM_VIEWING } from '../src/science/zcam';
 import { DWG_TO_XYZ } from '../src/spaces';
 import { encodeCamera } from '../src/camera-transfers';
 import { encodeTransfer } from '../src/color-management';
@@ -77,6 +78,22 @@ describe('ZCAM against Colour Science 0.4.4', () => {
       const back = zcamToXyz(xyzToZcam(value));
       back.forEach((v, axis) => close(v, value[axis], 1e-7));
     });
+  });
+  it('updates both directions when a D65 viewing object changes in place', () => {
+    const viewing = { ...ZCAM_VIEWING, surround: { ...ZCAM_VIEWING.surround } };
+    const input: Vec3 = [0.3, 0.2, 0.1];
+    for (const entry of reference.zcam.viewings) {
+      viewing.whiteLuminance = entry.whiteLuminance;
+      viewing.adaptingLuminance = entry.adaptingLuminance;
+      viewing.backgroundLuminance = entry.backgroundLuminance;
+      Object.assign(viewing.surround, entry.surround);
+      xyzToZcam(input, viewing).forEach((v, i) =>
+        close(v, entry.expected[i], 1e-8),
+      );
+      zcamToXyz(entry.expected as Vec3, viewing).forEach((v, i) =>
+        close(v, input[i], 1e-10),
+      );
+    }
   });
 });
 
@@ -303,8 +320,12 @@ describe('ACES 2.0 Output Transform against OpenColorIO 2.6', () => {
   // Compare the double-precision display transform to OCIO's float32 output.
   const srgb = (linear: Vec3) =>
     linear.map((v) => encodeTransfer(v, 'srgb')) as Vec3;
-  const expectCode = (input: Vec3, expected: number[]) =>
+  const expectCode = (input: Vec3, expected: number[]) => {
+    // Keep the original linear-output comparison as well as the monitor
+    // encoding that the ACES figure actually plots.
     srgb(aces2(input)).forEach((v, axis) => close(v, expected[axis], 2e-5));
+    aces2Srgb(input).forEach((v, axis) => close(v, expected[axis], 2e-5));
+  };
   it('matches the 9³ tone-mapping lattice in sRGB code values', () => {
     const { n, ev, grey, srgb: expected } = aces2Reference.lattice;
     const level = (i: number) => grey * 2 ** (-ev + (2 * ev * i) / (n - 1));
@@ -325,9 +346,25 @@ describe('ACES 2.0 Output Transform against OpenColorIO 2.6', () => {
     for (const { input, srgb: expected } of aces2Reference.extremes)
       expectCode(input as Vec3, expected);
   });
+  it('resolves the ACES display toe independently of the CSS sRGB knee', () => {
+    const ramp = aces2Reference.neutral;
+    for (const ev of [-6, -5, -4, -3.5, -3.25, -3]) {
+      const x = 0.18 * 2 ** ev;
+      const expected = ramp.srgb[ramp.ev.indexOf(ev)];
+      aces2Srgb([x, x, x]).forEach((v, i) => close(v, expected[i], 2e-7));
+    }
+    close(encodeTransfer(0.003, 'srgb'), 0.03876, 1e-14);
+  });
   it('matches continuous exposures between lattice nodes, including the bright yellow corner', () => {
     for (const entry of aces2Reference.offGrid.cases)
       expectCode(entry.input as Vec3, entry.srgb);
+  });
+  it('matches the complete display transform for saturated blue and extended input regressions', () => {
+    for (const sample of aces2Reference.stress) {
+      aces2Srgb(sample.input as Vec3).forEach((v, i) =>
+        close(v, sample.srgb[i], 2e-5),
+      );
+    }
   });
   it('maps scene grey to 10 cd/m² and reaches 100 cd/m² at r_hit = 128', () => {
     // Neutral input stays neutral through the JMh round trip.
@@ -497,6 +534,17 @@ describe('figure captions quote generated numbers', () => {
 });
 
 describe('CCT and Duv against Colour Science 0.4.4 (Ohno 2013)', () => {
+  it('recovers the temperature and the signed offset on both sides of each isotherm', () => {
+    for (const { kelvin, duv, uv } of reference.cct.isotherms) {
+      const result = cctDuv(uvToXy([uv[0], uv[1]]));
+      expect(result).not.toBeNull();
+      close(result!.cct, kelvin, 0.001);
+      close(result!.duv, duv, 1e-10);
+      const ends = isotherm(kelvin, Math.abs(duv));
+      const drawn = xyToUv(ends[duv > 0 ? 0 : 1]);
+      drawn.forEach((value, i) => close(value, uv[i], 1e-10));
+    }
+  });
   it('matches the independent Ohno calculation with the complete 1 nm observer', () => {
     reference.cct.xy.forEach((xy, i) => {
       const result = cctDuv(xy as [number, number]);

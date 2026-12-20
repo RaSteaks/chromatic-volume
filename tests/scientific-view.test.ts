@@ -17,8 +17,9 @@ import {
   plotGuides,
   targetPosition,
 } from '../src/targets';
-import { applyLut, parseCube } from '../src/lut';
+import { applyLut, parseCube, type CubeLut } from '../src/lut';
 import { decodeState, encodeState, stateUrl } from '../src/state';
+import { sectionLines } from '../src/volume-section';
 
 test('v1 Y′CbCr links retain the original signal convention on both sides and when reshared', () => {
   const old: Record<string, unknown> = {
@@ -182,6 +183,19 @@ test.each([true, false])(
     );
   },
 );
+test('decoding powerless hue leaves the source coordinates intact for later readouts', () => {
+  const neutral: Vec3 = [0.5, 0, Number.NaN];
+  expect(convertColor(neutral, getTarget('oklab')!, 'oklch')).toEqual([
+    0.5, 0, 0,
+  ]);
+  expect(neutral).toEqual([0.5, 0, Number.NaN]);
+  const identity = convertColor(neutral, getTarget('oklch')!, 'oklch');
+  identity[0] = 1;
+  expect(neutral[0]).toBe(0.5);
+  expect(
+    convertColor([Number.NaN, 0, 0], getTarget('oklab')!, 'oklab')[0],
+  ).toBeNaN();
+});
 test.each(['oklch', 'lch', 'lchuv', 'hsl', 'hsv'])(
   '%s decodes neutral readouts to their original swatches and common plot positions',
   (id) => {
@@ -204,6 +218,56 @@ test('legacy teaching-stage URLs migrate to a common plot space', () => {
   state.source = 'srgb-linear';
   state.target = 'stages';
   expect(decodeState(encodeState(state))?.plot).toBe('oklab');
+});
+
+describe('Oklab face sections', () => {
+  test('a single tangent vertex is preserved while points on the opposite hue ray are excluded', () => {
+    const state = defaultState();
+    state.density = 2;
+    state.slice = 'hue';
+    state.sliceHue = 90;
+    const lab: Vec3[] = Array.from({ length: 8 }, () => [0.5, 0.2, 0.1]);
+    lab[0] = [0.4, 0, 0.3];
+    lab[7] = [0.6, 0, -0.4];
+    expect(sectionLines(lab, state)).toEqual([
+      [
+        [0.3, 0.4],
+        [0.3, 0.4],
+      ],
+    ]);
+    state.slice = 'lightness';
+    state.sliceL = 0.4;
+    expect(sectionLines(lab, state)).toEqual([
+      [
+        [0, 0.3],
+        [0, 0.3],
+      ],
+    ]);
+    state.sliceL = 0.39;
+    expect(sectionLines(lab, state)).toEqual([]);
+  });
+
+  test('coplanar edges of a flattened Look are clipped to the hue half-plane', () => {
+    const state = defaultState();
+    state.density = 2;
+    state.slice = 'hue';
+    state.sliceHue = 0;
+    const flat: Vec3[] = Array.from({ length: 8 }, (_, i) =>
+      i < 4 ? [0.25, -0.2, 0] : [0.75, 0.2, 0],
+    );
+    const points = sectionLines(flat, state).flat();
+    expect(points).toContainEqual([0, 0.5]);
+    expect(points).toContainEqual([0.2, 0.75]);
+    expect(points.every(([c]) => c >= 0)).toBe(true);
+    expect(sectionLines([], state)).toEqual([]);
+    const black: Vec3[] = Array.from({ length: 8 }, () => [0, 0, 0]);
+    expect(sectionLines(black, state)).toEqual([
+      [
+        [0, 0],
+        [0, 0],
+      ],
+    ]);
+  });
 });
 test.each(['oklab', 'lab', 'luv'])(
   '%s equal axes preserve 3D distance up to one uniform scale',
@@ -228,6 +292,13 @@ const nonlinear = parseCube(
   'LUT_3D_SIZE 2\n0 0 0\n0 0 0\n0 0 0\n1 0 0\n0 0 0\n0 0 1\n0 1 0\n1 1 1',
 );
 describe('tetrahedral interpolation', () => {
+  test('clamping one channel on the last face retains both other interpolation axes', () => {
+    const lut: CubeLut = { ...nonlinear, min: [-1, 2, 10], max: [1, 6, 20] };
+    // The red face of this fixture stores (g, g*b, b) at the four vertices.
+    const point: Vec3 = [5, 3, 16];
+    expect(applyLut(point, lut, 'tetrahedral')).toEqual([0.25, 0.25, 0.6]);
+    expect(applyLut(point, lut, 'trilinear')).toEqual([0.25, 0.15, 0.6]);
+  });
   test.each([
     [0.8, 0.5, 0.2],
     [0.8, 0.2, 0.5],

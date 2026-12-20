@@ -37,6 +37,19 @@ export interface Stage {
   values: Record<string, number>;
 }
 export interface LabState {
+  /** One-based like the sample shown in a shared link. */
+  pinned: number | null;
+  isolation:
+    | 'all'
+    | 'negative'
+    | 'target-negative'
+    | 'display'
+    | 'loss'
+    | 'domain'
+    | 'hdr';
+  slice: 'off' | 'lightness' | 'hue';
+  sliceL: number;
+  sliceHue: number;
   interpolation: 'trilinear' | 'tetrahedral';
   equalAxes: boolean;
   flatColors: boolean;
@@ -44,6 +57,8 @@ export interface LabState {
   plot: string;
   lutInput: LutEncoding;
   lutOutput: LutEncoding;
+  /** SHA-256 of the original .cube bytes. Empty for legacy links and non-secure contexts. */
+  lutHash: string;
   stages: Stage[];
   selectedStage: StageId;
   exportSamples: 'in-domain' | 'all';
@@ -311,6 +326,11 @@ export function createStages(): Stage[] {
 }
 export function defaultState(): LabState {
   return {
+    pinned: null,
+    isolation: 'all',
+    slice: 'off',
+    sliceL: 0.65,
+    sliceHue: 30,
     interpolation: 'tetrahedral',
     equalAxes: true,
     flatColors: true,
@@ -323,6 +343,7 @@ export function defaultState(): LabState {
     plot: 'native',
     lutInput: { gamut: '', gamma: '', black: 0, white: 100 },
     lutOutput: { gamut: '', gamma: '', black: 0, white: 100 },
+    lutHash: '',
     target: 'oklab',
     preserve: true,
     vectors: false,
@@ -344,17 +365,19 @@ export function createSamples(density: number): Vec3[] {
   ]);
 }
 export function applyStage(input: Vec3, stage: Stage): Vec3 {
-  if (!stage.enabled) return [...input];
-  let [e, a, b] = toOpponent(input);
   const v = stage.values;
-  const c = Math.hypot(a, b);
-  const h = Math.atan2(b, a);
-  const delta = Math.atan2(
-    Math.sin(h - ((v.hue ?? 0) * Math.PI) / 180),
-    Math.cos(h - ((v.hue ?? 0) * Math.PI) / 180),
-  );
-  // Half-volume sectors blend smoothly to zero at ±90 degrees.
-  const weight = Math.max(0, Math.cos(delta)) ** 2;
+  // Neutral stages have no effect even when their hue or pivot changes.
+  // Avoid an opponent-space round trip: its error can flip 8-bit rounding
+  // for 13³ samples that lie exactly halfway between two display codes.
+  if (
+    !stage.enabled ||
+    v.amount === 0 ||
+    (stage.id === 'saturation' && v.redGreen === 1 && v.blueYellow === 1) ||
+    (stage.id === 'crosstalk' && v.ab === 0 && v.ba === 0) ||
+    (stage.id === 'tint' && v.a === 0 && v.b === 0)
+  )
+    return [...input];
+  let [e, a, b] = toOpponent(input);
   switch (stage.id) {
     case 'saturation':
       a *= v.redGreen;
@@ -371,32 +394,42 @@ export function applyStage(input: Vec3, stage: Stage): Vec3 {
       break;
     }
     case 'brilliance':
-      e -= v.amount * c * Math.max(0, e);
+      e -= v.amount * Math.hypot(a, b) * Math.max(0, e);
       break;
     case 'contrast': {
       const k = v.amount * 2;
       if (k > 0) e = 0.5 + (0.5 * Math.tanh(k * (e - 0.5))) / Math.tanh(k / 2);
       break;
     }
-    case 'tint':
-      a += v.a * Math.exp(-6 * c);
-      b += v.b * Math.exp(-6 * c);
-      break;
-    case 'brightness':
-      e += weight * v.amount * c;
-      break;
-    case 'sectorSaturation':
-      a *= 1 + weight * v.amount;
-      b *= 1 + weight * v.amount;
-      break;
-    case 'skew': {
-      const angle = h + (weight * v.amount * Math.PI) / 180;
-      a = c * Math.cos(angle);
-      b = c * Math.sin(angle);
+    case 'tint': {
+      const falloff = Math.exp(-6 * Math.hypot(a, b));
+      a += v.a * falloff;
+      b += v.b * falloff;
       break;
     }
+    case 'brightness':
+    case 'sectorSaturation':
+    case 'skew':
     case 'squash': {
-      const angle = h - weight * v.amount * delta;
+      // Only sector operations need hue. Their weight falls to zero at ±90°.
+      const h = Math.atan2(b, a);
+      const offset = h - ((v.hue ?? 0) * Math.PI) / 180;
+      const delta = Math.atan2(Math.sin(offset), Math.cos(offset));
+      const weight = Math.max(0, Math.cos(delta)) ** 2;
+      if (stage.id === 'sectorSaturation') {
+        a *= 1 + weight * v.amount;
+        b *= 1 + weight * v.amount;
+        break;
+      }
+      const c = Math.hypot(a, b);
+      if (stage.id === 'brightness') {
+        e += weight * v.amount * c;
+        break;
+      }
+      const angle =
+        stage.id === 'skew'
+          ? h + (weight * v.amount * Math.PI) / 180
+          : h - weight * v.amount * delta;
       a = c * Math.cos(angle);
       b = c * Math.sin(angle);
       break;
@@ -405,6 +438,14 @@ export function applyStage(input: Vec3, stage: Stage): Vec3 {
   // Keep out-of-gamut coordinates intact; only the final display colors are clipped.
   return toRgb([e, a, b]);
 }
+/** Both endpoints must already be expressed in the same coordinate space. */
+export function mixChannels(input: Vec3, output: Vec3, strength: number): Vec3 {
+  return [
+    input[0] + (output[0] - input[0]) * strength,
+    input[1] + (output[1] - input[1]) * strength,
+    input[2] + (output[2] - input[2]) * strength,
+  ];
+}
 export function transform(
   input: Vec3,
   stages: Stage[],
@@ -412,9 +453,7 @@ export function transform(
 ): Vec3 {
   if (strength === 0) return [...input];
   const output = stages.reduce(applyStage, input);
-  return input.map(
-    (channel, index) => channel + (output[index] - channel) * strength,
-  ) as Vec3;
+  return strength === 1 ? output : mixChannels(input, output, strength);
 }
 export type PresetId = 'neutral' | 'film' | 'bleach' | 'teal';
 export function presetStages(preset: PresetId): Stage[] {

@@ -2,7 +2,6 @@ import { el } from '../dom';
 import { canvasSettings, displayChannels } from '../display';
 import type { Vec3 } from '../model';
 import { bayerChannel, simulateBayer } from '../science/bayer';
-import '../targets';
 import type { FigureContext, FigureDef, FigureGroup } from './page';
 import {
   axes,
@@ -545,8 +544,11 @@ const figures: FigureDef[] = [
       '四格分别显示原图、裁剪到 sRGB 后的重建图、全分辨率存储的 Y′ 平面和色度平面。方框标出共用一个 Cb/Cr 对的像素。',
     grade: 'illustrative',
     highlight:
-      '观察字幕彩边、霓虹细线或绿幕边缘时，要留意色度分辨率。切换 4:4:4、4:2:2 与 4:2:0，比较测试图边缘的变化：即使编码亮度 Y′ 保留，重建后的线性亮度 Y 仍可能改变。这里用块平均与最近邻重建说明机制，不对应某种具体编码器。',
+      '色度抽样保留了编码亮度 Y′，重建后的线性亮度 Y 仍可能改变。切换 4:4:4、4:2:2 与 4:2:0，比较细线和边缘的变化。字幕彩边、霓虹细线和绿幕边缘都容易显出色度分辨率的差异。',
     provenance: {
+      method: '教学近似',
+      verification:
+        '对同一张测试图逐像素比较原图和重建图，分别统计 RGB 裁剪、重算 Y′ 的变化和线性 Y 误差。结果仅适用于这里的抽样与重建方法。',
       data: '程序生成的测试图',
       domain:
         'BT.709 系数直接作用于 sRGB 编码值。色度抽样保留存储的 Y′。重建 RGB 逐通道裁剪后重新计算 Y′，线性 Y 误差在 sRGB 解码后以参考白 Y = 1 为标尺。',
@@ -565,8 +567,11 @@ const figures: FigureDef[] = [
       '两条灰阶是同一段信号分别按 8-bit 和 10-bit 量化的结果；下方阶梯图是这段信号最前面 8% 的码值，橙色为 8-bit，绿色为 10-bit，虚线为未量化的理想值。',
     grade: 'illustrative',
     highlight:
-      '天空、烟雾和暗部渐变在后期拉开对比后，量化台阶更容易显露。8-bit 与 10-bit 的完整 Full 范围分别有 256 和 1024 级。Legal 范围从黑到白有 219 和 876 个间隔，含两端共 220 和 877 级。切换范围可对照同一段渐变的码值步长。',
+      '天空、烟雾和暗部渐变在后期拉开对比后，量化台阶更容易显露。切换 Full 和 Legal，比较同一段渐变的码值步长。8-bit 与 10-bit 的 Full 范围分别有 256 和 1024 级。Legal 范围从黑到白有 219 和 876 个间隔，含两端共 220 和 877 级。',
     provenance: {
+      method: '数值抽查',
+      verification:
+        '按 BT.709 和 BT.2100 核对黑白端点、舍入与容器上限。灰带按 8-bit 输出，不能用于判断屏幕能否显示 10-bit 信号。',
       domain:
         '对归一化信号直接量化；Legal range 取 BT.709 / BT.2100 窄范围 16–235（8-bit）、64–940（10-bit）',
       approximation:
@@ -582,8 +587,11 @@ const figures: FigureDef[] = [
       '一张 28×18 像素的测试图，在四个阶段间切换：原图、每个像素只保留 R、G、B 之一的马赛克、插值重建的结果、重建与原图的误差（放大 4 倍）。',
     grade: 'illustrative',
     highlight:
-      '拍摄细纹服装或高对比布景时，伪色与边缘拉链纹可能来自采样和去马赛克。对照测试图、RGGB 马赛克、重建与误差，观察细条纹和斜边；R、B 的采样点数各为 G 的一半。这里采用双线性插值，不代表具体摄影机或 RAW 软件的成像质量。',
+      '拍摄细纹服装或高对比布景时，伪色与边缘拉链纹可能来自采样和去马赛克。对照测试图、RGGB 马赛克、重建与误差，观察细条纹和斜边。R、B 的采样点数各为 G 的一半。',
     provenance: {
+      method: '性质验证',
+      verification:
+        '检查黑白边缘在线性光下的插值、实采通道是否保留，以及均匀色在图像边界的重建。结果仅适用于双线性插值。',
       data: '程序生成的 sRGB 测试图',
       domain:
         '先解码为线性光，再做 RGGB 采样与插值，显示时编码回 sRGB；误差 ×4 与 PSNR 在 sRGB 编码域计算',

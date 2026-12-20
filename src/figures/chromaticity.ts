@@ -3,7 +3,7 @@ import Color from 'colorjs.io';
 import gamutData from '../data/gamuts.json' with { type: 'json' };
 import { el, toggle } from '../dom';
 import type { Vec3 } from '../model';
-import { xyToXYZ, xyzToXy } from '../science/linear';
+import { multiply, xyToXYZ, xyzToXy, type Mat3 } from '../science/linear';
 import { XY_BOUNDARY_TOLERANCE } from '../science/chromaticity';
 import {
   blackbodyXy,
@@ -14,7 +14,7 @@ import {
   uvPrimeToXy,
   xyToUvPrime,
 } from '../science/spectral';
-import '../targets';
+import '../spaces';
 import type { FigureContext, FigureDef, FigureGroup } from './page';
 import { whiteAdaptation } from './white-adaptation';
 import {
@@ -24,6 +24,7 @@ import {
   crosshair,
   css,
   displayRgb,
+  formatReadout,
   frame,
   INK,
   label,
@@ -43,22 +44,24 @@ type XY = [number, number];
 const locus = gamutData.spectralLocus.xy as XY[];
 
 // --------------------------------------------------------------- horseshoe fill
-const XYZ_TO_LINEAR: number[][] = [
+const XYZ_TO_LINEAR: Mat3 = [
   [3.2409699419045226, -1.537383177570094, -0.4986107602930034],
   [-0.9692436362808796, 1.8759675015077202, 0.04155505740717559],
   [0.05563007969699366, -0.20397695888897652, 1.0569715142428786],
 ];
 const encode = (v: number) =>
   v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
-function inside(polygon: XY[], [x, y]: XY) {
-  let hit = false;
+// Count a vertex only on the edge extending above the scanline. This keeps
+// the same even-odd boundary rule for the probe and the raster.
+function horizontalIntersections(polygon: XY[], y: number) {
+  const intersections: number[] = [];
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
     const [xi, yi] = polygon[i],
       [xj, yj] = polygon[j];
-    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi)
-      hit = !hit;
+    if (yi > y !== yj > y)
+      intersections.push(((xj - xi) * (y - yi)) / (yj - yi) + xi);
   }
-  return hit;
+  return intersections;
 }
 
 function classifyChromaticity(polygon: XY[], point: XY) {
@@ -76,7 +79,10 @@ function classifyChromaticity(polygon: XY[], point: XY) {
     if ((px - t * dx) ** 2 + (py - t * dy) ** 2 <= XY_BOUNDARY_TOLERANCE ** 2)
       return 'boundary';
   }
-  return inside(polygon, point) ? 'inside' : 'outside';
+  const crossings = horizontalIntersections(polygon, point[1]);
+  return crossings.filter((x) => point[0] < x).length % 2
+    ? 'inside'
+    : 'outside';
 }
 const fillCache = new Map<string, HTMLCanvasElement>();
 /** Raster of displayable chromaticities inside a polygon given in plot units. */
@@ -99,29 +105,32 @@ function horseshoeFill(
     // Filled in the display space, so a Display P3 canvas shows chromaticities beyond sRGB.
     const ctx = image.getContext('2d', canvasSettings)!;
     const data = ctx.createImageData(w, h, canvasSettings);
-    for (let py = 0; py < h; py++)
+    for (let py = 0; py < h; py++) {
+      const row = f.y[1] - ((py + 0.5) / h) * (f.y[1] - f.y[0]);
+      // All pixels in this row cross the same edges. Keep the pixel-centre
+      // comparisons in plot units, including when the view crops the locus.
+      const crossings = horizontalIntersections(polygon, row).sort(
+        (a, b) => a - b,
+      );
+      let edge = 0;
       for (let px = 0; px < w; px++) {
-        const p: XY = [
-          f.x[0] + ((px + 0.5) / w) * (f.x[1] - f.x[0]),
-          f.y[1] - ((py + 0.5) / h) * (f.y[1] - f.y[0]),
-        ];
-        if (!inside(polygon, p)) continue;
-        const [x, y] = toXy(p);
-        const XYZ = [x / y, 1, (1 - x - y) / y];
-        const linear = linearToDisplay(
-          XYZ_TO_LINEAR.map(
-            (row) => row[0] * XYZ[0] + row[1] * XYZ[1] + row[2] * XYZ[2],
-          ),
-        ).map((v) => Math.max(v, 0));
-        const peak = Math.max(...linear) || 1;
+        const column = f.x[0] + ((px + 0.5) / w) * (f.x[1] - f.x[0]);
+        while (edge < crossings.length && column >= crossings[edge]) edge++;
+        if (edge === crossings.length) break;
+        if (edge % 2 === 0) continue;
+        const xyz = xyToXYZ(toXy([column, row]));
+        const linear = linearToDisplay(multiply(XYZ_TO_LINEAR, xyz));
+        const peak = Math.max(0, linear[0], linear[1], linear[2]) || 1;
         const o = (py * w + px) * 4;
-        linear.forEach((v, c) => {
+        for (let c = 0; c < 3; c++) {
           data.data[o + c] = Math.round(
-            encode(v / peak) * 255 * opacity + 20 * (1 - opacity),
+            encode(Math.max(0, linear[c]) / peak) * 255 * opacity +
+              20 * (1 - opacity),
           );
-        });
+        }
         data.data[o + 3] = 255;
       }
+    }
     ctx.putImageData(data, 0, 0);
     if (fillCache.size > 12) fillCache.clear();
     fillCache.set(cacheKey, image);
@@ -263,7 +272,6 @@ const fromPlane =
   (p: XY): XY =>
     plane === 'uv' ? uvPrimeToXy(p) : p;
 const locus10 = OBSERVER_1964.xyz.map(([x, y, z]) => xyzToXy([x, y, z]));
-const fmt = (v: number, digits = 4) => v.toFixed(digits);
 
 function horseshoe({ host, controls, readout }: FigureContext) {
   let gamutIndex = 0;
@@ -438,8 +446,8 @@ function horseshoe({ host, controls, readout }: FigureContext) {
     const region = classifyChromaticity(locus, point);
     const gamut = gamutPrimaries[gamutIndex];
     const rows = [
-      `x ${fmt(point[0])}  y ${fmt(point[1])}`,
-      `u′ ${fmt(uv[0])}  v′ ${fmt(uv[1])}`,
+      `x ${formatReadout(point[0])}  y ${formatReadout(point[1])}`,
+      `u′ ${formatReadout(uv[0])}  v′ ${formatReadout(uv[1])}`,
     ];
     if (region !== 'outside') {
       if (region === 'boundary') rows.push('接近可见色度边界');
@@ -447,10 +455,9 @@ function horseshoe({ host, controls, readout }: FigureContext) {
       if (!result) rows.push('CCT 超出计算范围（1000–100000 K）');
       else {
         const { cct, duv } = result;
-        const signedDuv = (Math.abs(duv) < 0.00005 ? 0 : duv).toFixed(4);
         rows.push(
           Math.abs(duv) <= 0.05
-            ? `CCT ${Math.round(cct)} K  Duv ${signedDuv.startsWith('-') ? '' : '+'}${signedDuv}`
+            ? `CCT ${Math.round(cct)} K  Duv ${formatReadout(duv, 4, true)}`
             : 'CCT 未定义（|Duv| > 0.05）',
         );
       }
@@ -481,7 +488,13 @@ function horseshoe({ host, controls, readout }: FigureContext) {
         ['', 'x', 'y', 'u′', 'v′'],
         g.xy.map((p, i) => {
           const uv = xyToUvPrime(p);
-          return ['RGB'[i], fmt(p[0]), fmt(p[1]), fmt(uv[0]), fmt(uv[1])];
+          return [
+            'RGB'[i],
+            formatReadout(p[0]),
+            formatReadout(p[1]),
+            formatReadout(uv[0]),
+            formatReadout(uv[1]),
+          ];
         }),
         7,
       ),
@@ -781,17 +794,12 @@ const primariesRgb = [
 ] as const;
 /** Constant L and hue, chroma 0 → the primary's chroma, in the given Lab-like space. */
 function hueLine(space: string, rgb: readonly number[], steps = 40) {
-  const [L, a, b] = new Color('srgb', [...rgb] as Vec3)
-    .to(space)
-    .coords.map((v) => v ?? 0);
+  const model = Color.Space.get(space);
+  const [L, a, b] = model.from('srgb', [...rgb] as Vec3).map((v) => v ?? 0);
   const xyz: Vec3[] = [];
   for (let i = 0; i <= steps; i++) {
     const s = i / steps;
-    xyz.push(
-      new Color(space, [L, a * s, b * s])
-        .to('xyz-d65')
-        .coords.map((v) => v ?? 0) as Vec3,
-    );
+    xyz.push(model.to('xyz-d65', [L, a * s, b * s]) as Vec3);
   }
   return xyz;
 }
@@ -895,9 +903,9 @@ function hueLines({ host, controls, readout }: FigureContext) {
   );
   // Hue drift of each space's constant-hue line, measured in the other space.
   const hueOf = (space: string, xyz: Vec3) => {
-    const [, a, b] = new Color('xyz-d65', xyz)
-      .to(space)
-      .coords.map((v) => v ?? 0);
+    const [, a, b] = Color.Space.get(space)
+      .from('xyz-d65', xyz)
+      .map((v) => v ?? 0);
     return {
       chroma: Math.hypot(a, b),
       hue: (Math.atan2(b, a) * 180) / Math.PI,
@@ -914,8 +922,7 @@ function hueLines({ host, controls, readout }: FigureContext) {
     }
     return worst;
   };
-  const signed = (v: number) =>
-    `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(1)}°`;
+  const signed = (v: number) => `${formatReadout(v, 1, true)}°`;
   readout.append(
     el(
       'div',
@@ -948,8 +955,11 @@ const figures: FigureDef[] = [
       '弧边是单色光的光谱轨迹，闭合两端的直边是紫线，表示两端光的混合。三角形连接所选基色。黑白双线为普朗克轨迹，蓝色虚线为日光轨迹，短线为等色温线。',
     grade: 'reference',
     highlight:
-      '在「读数位置」切换 D65 白点与 6504 K 黑体。两者的相关色温都约为 6504 K，D65 的 Duv 约为 +0.0032，黑体位于普朗克轨迹上。色域三角形描述基色的色度边界，显示亮度和传递函数需另行指定。',
+      '在「读数位置」切换 D65 与 6504 K 黑体，观察相近色温下的色度差异。两者的相关色温都约为 6504 K，D65 的 Duv 约为 +0.0032，黑体位于普朗克轨迹上。色域三角形描述基色的色度边界，显示亮度和传递函数需另行指定。',
     provenance: {
+      method: '独立数值对照',
+      verification:
+        '与 Colour Science 0.4.4 的 Ohno 2013 算法比较 7 个色度点，CCT 和 Duv 的绝对容差分别为 0.1 K 和 10⁻⁶。另用黑体光谱核对 9 条等色温线的两端（Duv = ±0.02），反算温度容差 0.001 K。',
       data: 'CIE 1931 2° 与 CIE 1964 10° 标准观察者（Colour Science 0.4.4）；色域基色取自各空间的 RGB→XYZ 矩阵',
       domain:
         '2° 与 10° 光谱轨迹均采用 360–830 nm、1 nm 网格。普朗克轨迹按 2° 观察者积分，CCT 与 Duv 取 CIE 1960 uv 最近点。D65 参考点取 xy (0.3127, 0.3290)。xy 距边界约 0.00071 以内按三位小数基色的舍入量标为近边界。',
@@ -972,8 +982,11 @@ const figures: FigureDef[] = [
       '每个椭圆表示一个中心色度周围配色结果的离散范围（放大 10 倍），颜色取自中心色度。外圈由光谱轨迹与紫线闭合。同一批椭圆可画在 xy 或 u′v′ 平面上。',
     grade: 'reference',
     highlight:
-      '监看对色时，色度图上同样长的位移不一定同样明显。切换 xy 与 u′v′，观察椭圆大小和方向的变化；u′v′ 改善了尺度一致性，但并未消除方向差异。这里是特定实验条件下放大 10 倍的椭圆，不能直接作为显示器验收容差。',
+      '监看对色时，色度图上同样长的位移不一定同样明显。切换 xy 与 u′v′，观察椭圆大小和方向的变化。u′v′ 改善了尺度一致性，仍保留方向差异。',
     provenance: {
+      method: '实验数据重绘',
+      verification:
+        '25 个椭圆来自单一观察者 PGN，图中轴长放大 10 倍。实验离散度不能直接用作显示器验收容差。',
       data: 'Wyszecki & Stiles 表 2(5.4.1) 计算值，经 Colour Science 0.4.4',
       domain: '椭圆在 xy 中按参数方程采样，u′v′ 中的形状由逐点射影变换得到',
       approximation:
@@ -989,8 +1002,11 @@ const figures: FigureDef[] = [
     reading: `虚线和实线分别是 CIELAB 与 Oklab 保持明度和色相角、从灰增加到端点色度的 xy 路径。下方色带在 ${displayName} 中预览，黑白底边标记被裁剪的色块。路径和漂移读数使用裁剪前的坐标。`,
     grade: 'reference',
     highlight:
-      '降低蓝色灯光或服装的饱和度时，保持模型中的色相角不变，仍可能得到不同的中间色。对照 CIELAB 与 Oklab 的等 L、等 h 路径，蓝区分歧尤其明显。这里量化的是两个空间的分歧，哪条更接近视觉恒定色相仍需实验依据。',
+      '降低蓝色灯光或服装的饱和度时，即使固定色相角，两个模型仍会给出不同的中间色。选择蓝色色带，对照 CIELAB 与 Oklab 的等 L、等 h 路径。蓝区分歧尤其明显。',
     provenance: {
+      method: '模型对照',
+      verification:
+        '对 6 个端点分别在另一空间量出每条路径的最大色相漂移。跳过 Oklab C < 0.02 或 CIELAB C*ab < 5 的近灰段，避免色相角不稳定。',
       data: 'sRGB 三原色及青、品红、黄三种二次色',
       domain:
         '每条线保持端点的 L 与 h，色度线性增加；CIELAB 与 Oklab 均以 D65 为参考白',

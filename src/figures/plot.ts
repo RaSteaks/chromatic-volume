@@ -16,7 +16,7 @@ export const INK = {
   canvas: '#161616',
   grid: '#ffffff0d',
   axis: '#ffffff2a',
-  text: '#a3a3a3',
+  text: '#b3b3b3',
   bright: '#efefef',
   accent: '#b6a0f4',
 };
@@ -150,7 +150,7 @@ export function axes(
 ) {
   ctx.save();
   ctx.lineWidth = 1;
-  ctx.font = '11px ui-monospace, SFMono-Regular, monospace';
+  ctx.font = '12px ui-monospace, SFMono-Regular, monospace';
   ctx.fillStyle = INK.text;
   ctx.strokeStyle = INK.grid;
   ctx.textAlign = 'center';
@@ -361,6 +361,13 @@ export const rangeLabel = (bits: number, range: CodeRange) => {
   return `${bits}-bit ${range === 'full' ? 'Full' : 'Legal'} ${black}–${white}`;
 };
 
+/** Decide the sign after rounding so a sub-precision residual never shows as −0. */
+export function formatReadout(value: number, digits = 4, signed = false) {
+  const magnitude = Math.abs(value).toFixed(digits);
+  if (value < 0 && Number(magnitude) !== 0) return '-' + magnitude;
+  return signed ? '+' + magnitude : magnitude;
+}
+
 /** Reserve a formatted number's full width when a slider can change its sign. */
 export function readoutTable(
   head: string[],
@@ -386,9 +393,7 @@ export function readoutTable(
  * (so it may exceed 0–1 on a Display P3 canvas), and whether clipping happened.
  */
 export function displayRgb(xyz: Vec3): { rgb: Vec3; clipped: boolean } {
-  const rgb = new Color('xyz-d65', xyz)
-    .to('srgb')
-    .coords.map((v) => v ?? 0) as Vec3;
+  const rgb = Color.Space.get('xyz-d65').to('srgb', xyz) as Vec3;
   return { rgb: clipToDisplay(rgb), clipped: !inDisplay(rgb) };
 }
 /** CSS colour for encoded sRGB, clipped to the display gamut. */
@@ -399,15 +404,13 @@ export const css = (rgb: Vec3, alpha = 1) => cssColor(rgb, displayGamut, alpha);
  */
 export function chromaticityColor(xyz: Vec3): Vec3 {
   const linear = linearToDisplay(
-    new Color('xyz-d65', xyz).to('srgb-linear').coords.map((v) => v ?? 0),
+    Color.Space.get('xyz-d65').to('srgb-linear', xyz) as Vec3,
   ).map((v) => Math.max(v, 0));
   const peak = Math.max(...linear) || 1;
-  return new Color(
-    'srgb-linear',
+  return Color.Space.get('srgb-linear').to(
+    'srgb',
     linearFromDisplay(linear.map((v) => v / peak)) as Vec3,
-  )
-    .to('srgb')
-    .coords.map((v) => v ?? 0) as Vec3;
+  ) as Vec3;
 }
 
 /** One group of controls under a figure: a short visible label and its controls. */

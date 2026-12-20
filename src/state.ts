@@ -55,6 +55,14 @@ export function decodeState(serialized: string): LabState | null {
   }
   const state = defaultState();
   state.stages = stages;
+  if (parsed.lutHash !== undefined && parsed.lutHash !== '') {
+    if (
+      typeof parsed.lutHash !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(parsed.lutHash)
+    )
+      return null;
+    state.lutHash = parsed.lutHash;
+  }
   if (parsed.selectedStage !== undefined) {
     const selected = stages.find((stage) => stage.id === parsed.selectedStage);
     if (!selected) return null;
@@ -150,6 +158,38 @@ export function decodeState(serialized: string): LabState | null {
     return null;
   state.density = Number(parsed.density);
   state.target = target;
+  if (parsed.pinned != null) {
+    const point = parsed.pinned;
+    if (
+      typeof point !== 'number' ||
+      !Number.isInteger(point) ||
+      point < 1 ||
+      point > state.density ** 3
+    )
+      return null;
+    state.pinned = point;
+  }
+  const isolation = parsed.isolation ?? 'all';
+  if (
+    isolation !== 'all' &&
+    isolation !== 'negative' &&
+    isolation !== 'target-negative' &&
+    isolation !== 'display' &&
+    isolation !== 'loss' &&
+    isolation !== 'domain' &&
+    isolation !== 'hdr'
+  )
+    return null;
+  state.isolation = isolation;
+  const slice = parsed.slice ?? 'off';
+  if (slice !== 'off' && slice !== 'lightness' && slice !== 'hue') return null;
+  state.slice = slice;
+  for (const key of ['sliceL', 'sliceHue'] as const) {
+    const value = parsed[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+    state[key] = clamp(value, 0, key === 'sliceL' ? 1 : 360);
+  }
   if (['lut', 'stages'].includes(state.target) && state.plot === 'native')
     state.plot = 'oklab';
   for (const key of ['preserve', 'vectors', 'axes'] as const) {
@@ -180,7 +220,9 @@ export function stateUrl(
   display?: DisplayGamut,
 ): string {
   const url = new URL('/', origin);
-  url.searchParams.set('state', encodeState(state));
+  // A previously imported LUT is private to the workbench unless it is in use.
+  const shared = state.target === 'lut' ? state : { ...state, lutHash: '' };
+  url.searchParams.set('state', encodeState(shared));
   if (sampleNumber !== undefined)
     url.searchParams.set('sample', String(sampleNumber));
   if (display) url.searchParams.set('display', display);

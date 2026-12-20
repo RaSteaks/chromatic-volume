@@ -7,6 +7,45 @@ export interface CubeLut {
   max: Vec3;
   data: Vec3[];
 }
+const MAX_FILE_SIZE = 32 * 1024 * 1024;
+
+export async function readCubeFile(file: File) {
+  if (file.size > MAX_FILE_SIZE) throw new Error('LUT 文件不能超过 32 MB。');
+  // Hash the original bytes. Decoding first would silently strip a UTF-8 BOM.
+  const bytes = await file.arrayBuffer();
+  const [digest, lut] = await Promise.all([
+    crypto.subtle?.digest('SHA-256', bytes),
+    readCubeRows(new TextDecoder().decode(bytes), file.name),
+  ]);
+  const sha256 = digest
+    ? Array.from(new Uint8Array(digest), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join('')
+    : '';
+  return { ...lut, sha256 };
+}
+
+async function readCubeRows(text: string, name: string) {
+  const rows = parseCubeChunks(text, name);
+  let step = rows.next();
+  if (step.done) return step.value;
+  // A 65³ table has 274,625 rows. Yield between batches so the browser can
+  // paint and handle input without copying the entire table between threads.
+  const channel = new MessageChannel();
+  try {
+    while (!step.done) {
+      await new Promise<void>((resolve) => {
+        channel.port1.onmessage = () => resolve();
+        channel.port2.postMessage(null);
+      });
+      step = rows.next();
+    }
+    return step.value;
+  } finally {
+    channel.port1.close();
+    channel.port2.close();
+  }
+}
 const HEADERS = [
   'LUT_3D_SIZE',
   'DOMAIN_MIN',
@@ -14,15 +53,33 @@ const HEADERS = [
   'LUT_3D_INPUT_RANGE',
 ];
 export function parseCube(text: string, name = '导入 LUT'): CubeLut {
-  if (text.length > 32 * 1024 * 1024)
-    throw new Error('LUT 文件不能超过 32 MB。');
+  const rows = parseCubeChunks(text, name);
+  let step = rows.next();
+  while (!step.done) step = rows.next();
+  return step.value;
+}
+function* parseCubeChunks(
+  text: string,
+  name: string,
+): Generator<void, CubeLut> {
+  if (text.length > MAX_FILE_SIZE) throw new Error('LUT 文件不能超过 32 MB。');
   let size = 0;
   let min: Vec3 = [0, 0, 0],
     max: Vec3 = [1, 1, 1];
   const data: Vec3[] = [];
   const headers = new Set<string>();
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.replace(/#.*/, '').trim();
+  // Walk the source string directly, retaining only the current row and
+  // numeric nodes. A final newline is optional, including with CRLF input.
+  let start = 0;
+  let rows = 0;
+  while (start < text.length) {
+    if (++rows % 4096 === 0) yield;
+    const newline = text.indexOf('\n', start);
+    const end = newline < 0 ? text.length : newline;
+    const raw = text.slice(start, end);
+    start = end + 1;
+    const comment = raw.indexOf('#');
+    const line = (comment < 0 ? raw : raw.slice(0, comment)).trim();
     if (!line) continue;
     if (line.startsWith('TITLE ')) continue;
     const tokens = line.split(/\s+/);
@@ -87,53 +144,66 @@ export function applyLut(
   lut: CubeLut,
   interpolation: Interpolation = 'trilinear',
 ): Vec3 {
-  const position = rgb.map(
-    (v, i) =>
-      clamp((v - lut.min[i]) / (lut.max[i] - lut.min[i])) * (lut.size - 1),
-  );
-  const base = position.map(Math.floor),
-    weight = position.map((v, i) => v - base[i]);
-  if (interpolation === 'tetrahedral') {
-    // Sorting the three fractions selects one of the six tetrahedra sharing
-    // the cell's 000–111 diagonal. Ties lie on shared faces and stay continuous.
-    const axes = [0, 1, 2].sort((a, b) => weight[b] - weight[a]);
-    const offsets = [0, 0, 0];
-    const sample = () =>
-      lut.data[
-        Math.min(base[0] + offsets[0], lut.size - 1) +
-          Math.min(base[1] + offsets[1], lut.size - 1) * lut.size +
-          Math.min(base[2] + offsets[2], lut.size - 1) * lut.size ** 2
-      ];
-    const vertices = [sample()];
-    for (const axis of axes) {
-      offsets[axis] = 1;
-      vertices.push(sample());
-    }
-    const [u, v, w] = axes.map((axis) => weight[axis]);
-    return [0, 1, 2].map(
-      (channel) =>
-        (1 - u) * vertices[0][channel] +
-        (u - v) * vertices[1][channel] +
-        (v - w) * vertices[2][channel] +
-        w * vertices[3][channel],
-    ) as Vec3;
-  }
+  const last = lut.size - 1;
+  const position = (axis: number) =>
+    clamp((rgb[axis] - lut.min[axis]) / (lut.max[axis] - lut.min[axis])) * last;
+  const r = position(0),
+    g = position(1),
+    b = position(2);
+  const red = Math.floor(r),
+    green = Math.floor(g),
+    blue = Math.floor(b);
+  const fr = r - red,
+    fg = g - green,
+    fb = b - blue;
+  // .cube is red-fastest. At the upper domain endpoint the adjacent
+  // vertex is the node itself, never the first node of the next row.
+  const base = red + lut.size * (green + lut.size * blue);
+  const dr = red < last ? 1 : 0;
+  const dg = green < last ? lut.size : 0;
+  const db = blue < last ? lut.size * lut.size : 0;
   const output: Vec3 = [0, 0, 0];
-  // .cube is red-fastest. Interpolate all eight surrounding samples, including endpoints.
-  for (let b = 0; b < 2; b++)
-    for (let g = 0; g < 2; g++)
-      for (let r = 0; r < 2; r++) {
-        const ri = Math.min(base[0] + r, lut.size - 1),
-          gi = Math.min(base[1] + g, lut.size - 1),
-          bi = Math.min(base[2] + b, lut.size - 1);
-        const sample = lut.data[ri + gi * lut.size + bi * lut.size * lut.size];
-        const w =
-          (r ? weight[0] : 1 - weight[0]) *
-          (g ? weight[1] : 1 - weight[1]) *
-          (b ? weight[2] : 1 - weight[2]);
-        output[0] += sample[0] * w;
-        output[1] += sample[1] * w;
-        output[2] += sample[2] * w;
+
+  if (interpolation === 'tetrahedral') {
+    // Three comparisons sort the fractions and their strides. Swapping
+    // strictly preserves R/G/B order on a shared face, as in a stable sort.
+    let u = fr,
+      v = fg,
+      w = fb;
+    let first = dr,
+      second = dg,
+      third = db;
+    if (u < v) {
+      [u, v] = [v, u];
+      [first, second] = [second, first];
+    }
+    if (v < w) {
+      [v, w] = [w, v];
+      [second, third] = [third, second];
+    }
+    if (u < v) {
+      [u, v] = [v, u];
+      [first, second] = [second, first];
+    }
+    const p0 = lut.data[base];
+    const p1 = lut.data[base + first];
+    const p2 = lut.data[base + first + second];
+    const p3 = lut.data[base + first + second + third];
+    for (let c = 0; c < 3; c++) {
+      output[c] =
+        (1 - u) * p0[c] + (u - v) * p1[c] + (v - w) * p2[c] + w * p3[c];
+    }
+    return output;
+  }
+  for (let z = 0; z < 2; z++)
+    for (let y = 0; y < 2; y++)
+      for (let x = 0; x < 2; x++) {
+        const sample = lut.data[base + x * dr + y * dg + z * db];
+        const weight =
+          (x ? fr : 1 - fr) * (y ? fg : 1 - fg) * (z ? fb : 1 - fb);
+        output[0] += sample[0] * weight;
+        output[1] += sample[1] * weight;
+        output[2] += sample[2] * weight;
       }
   return output;
 }

@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
-import { applyLut, parseCube } from '../src/lut';
+import { applyLut, parseCube, readCubeFile } from '../src/lut';
 import { fullSizeCube } from './fixtures/cube';
 
 describe.each([33, 65] as const)('%i-point 3D LUT', (size) => {
@@ -24,4 +25,24 @@ describe.each([33, 65] as const)('%i-point 3D LUT', (size) => {
       'LUT 采样数量不符',
     );
   });
+});
+
+test('file import keeps the original bytes for hashing and validates late rows', async () => {
+  const text =
+    '\ufeff# Example\r\n' + fullSizeCube(33).replaceAll('\n', '\r\n');
+  const lut = await readCubeFile(
+    new File([text + ' # last node'], 'full.cube'),
+  );
+  expect(lut.sha256).toBe(
+    createHash('sha256')
+      .update(text + ' # last node')
+      .digest('hex'),
+  );
+  expect(lut.data).toHaveLength(35937);
+  expect(applyLut([1, 1, 1], lut)).toEqual([0.85, 0.7, 0.65]);
+  const broken = new File(
+    [text.slice(0, text.lastIndexOf('\n') + 1), '1 1 bad'],
+    'broken.cube',
+  );
+  await expect(readCubeFile(broken)).rejects.toThrow('三个有限数值');
 });

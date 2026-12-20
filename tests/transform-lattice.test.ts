@@ -2,9 +2,26 @@ import Color from 'colorjs.io';
 import { describe, expect, it } from 'vitest';
 import type { Vec3 } from '../src/model';
 import { createLattice } from '../src/figures/lattice';
+import { toneCurves } from '../src/figures/curves';
 import { transformLattices } from '../src/figures/transform';
+import acesReference from './reference/aces2.json' with { type: 'json' };
 
 describe('geometric morph labels and current-frame readouts', () => {
+  it('uses the reference monitor encoding in both ACES plots at low exposures', () => {
+    const curve = toneCurves.find((entry) => entry.id === 'aces')!;
+    const frame = transformLattices.aces.keyframes[1];
+    const { grey, ev } = acesReference.lattice;
+    const { neutral } = acesReference;
+    for (const stop of [-5, -4, -3.5, -3]) {
+      const value = grey * 2 ** stop;
+      const u = (stop + ev) / (2 * ev);
+      const expected = neutral.srgb[neutral.ev.indexOf(stop)];
+      expect(curve.value(value)).toBeCloseTo(expected[0], 6);
+      const point = frame.position([u, u, u]);
+      point.forEach((v, i) => expect(v).toBeCloseTo(expected[i], 6));
+      expect(frame.color([u, u, u])).toEqual(point);
+    }
+  });
   it('labels only endpoints as tone-map results and distinguishes coordinate domains', () => {
     const spec = transformLattices.aces;
     const lattice = createLattice(spec.keyframes, [[0.5, 0.5, 0.5]]);
