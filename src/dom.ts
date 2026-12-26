@@ -28,6 +28,29 @@ const paths = {
   play: 'm8 4 12 8-12 8V4Z',
   pause: 'M8 4v16M16 4v16',
   sliders: 'M4 5h16M4 12h16M4 19h16M8 2v6m8 1v6m-6 1v6',
+  capture:
+    'M3 6h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1Zm13 4 6-3v10l-6-3M5 9h4',
+  grade:
+    'M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20ZM12 2v5m8.66 10-4.33-2.5M3.34 17l4.33-2.5M12 7a5 5 0 1 0 0 10 5 5 0 1 0 0-10Z',
+  deliver: 'M4 11v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8M12 15V3M7 8l5-5 5 5',
+  screen: 'M3 4h18a1 1 0 0 1 1 1v12H2V5a1 1 0 0 1 1-1Zm9 13v4m-5 0h10',
+  book: 'M12 6C9 4 6 4 2 4v14c4 0 7 0 10 2 3-2 6-2 10-2V4c-4 0-7 0-10 2Zm0 0v14',
+  probe:
+    'M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16ZM12 1v6m0 10v6M1 12h6m10 0h6m-10-10v4m-2-2h4',
+  volume: 'm12 2 9 5v10l-9 5-9-5V7l9-5Zm0 20V12L3 7m9 5 9-5',
+  spectrum: 'M2 19h20M2 15h2c3.5 0 3.5-11 6.5-11 3.5 0 3.5 11 9 11H22',
+  curves: 'M3 3v18h18M6 16C17 16 9 6 20 6',
+  pixels: 'M3 3h7v7H3Zm11 0h7v7h-7ZM3 14h7v7H3Zm11 0h7v7h-7Z',
+  perception:
+    'M2 12q10-15 20 0-10 15-20 0ZM12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 1 0 0-7Z',
+  transform: 'M3 7h16m-4-4 4 4-4 4m6 6H5m4-4-4 4 4 4',
+  chromaticity: 'M6 21C-1 7 9-4 21 11L6 21Zm1-4L9 7l8 4-10 6Z',
+  present: 'M2 4h20M4 4v12h16V4M12 16v5M8 21h8M9 7l5 3-5 3z',
+  plate: 'M4 3h16v18H4zM8 7h8M8 17h8M8 14l3-4 2 2 3-3',
+  copy: 'M8 8h12v13H8zM16 4V3H4v13h1',
+  sidebar: 'M3 4h18v16H3Zm6 0v16',
+  insight: 'M5 9a7 7 0 1 1 14 0c0 4-4 5-4 8H9c0-3-4-4-4-8ZM9 21h6',
+  close: 'M5 5l14 14M5 19 19 5',
 };
 export type IconName = keyof typeof paths;
 export function icon(name: IconName): SVGSVGElement {

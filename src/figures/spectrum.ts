@@ -1,7 +1,7 @@
 import { displayName } from '../display';
 import Color from 'colorjs.io';
 import tm30 from '../data/tm30.json' with { type: 'json' };
-import { button, el, slider, toggle } from '../dom';
+import { el, slider, toggle } from '../dom';
 import type { Vec3 } from '../model';
 import {
   bradford,
@@ -14,15 +14,10 @@ import {
 } from '../science/linear';
 import {
   A_SPD,
-  blackbodySpd,
-  blackbodyXy,
   CAMERAS,
-  cctDuv,
   D65_SPD,
   emissionToXYZ,
   metamericPair,
-  OBSERVER_1931,
-  OBSERVER_1964,
   reflectanceToXYZ,
   RGB_CMF,
   spectralLocus,
@@ -32,6 +27,7 @@ import {
 import type { FigureContext, FigureDef, FigureGroup } from './page';
 import {
   axes,
+  axisProbe,
   chromaticityColor,
   createCanvas,
   css,
@@ -42,7 +38,6 @@ import {
   label,
   playback,
   polyline,
-  probe,
   readoutTable,
   segmented,
   select,
@@ -53,63 +48,25 @@ import {
   type Frame,
 } from './plot';
 
-const LAMBDA: [number, number] = [380, 780];
-// Only the display window is narrower than the observer tables. Keep their
-// original 1 nm samples for both the curves and the selected wavelength.
-const observerWindow = (observer: typeof OBSERVER_1931) =>
-  observer.xyz.slice(
-    LAMBDA[0] - observer.start,
-    LAMBDA[1] - observer.start + 1,
-  ) as Vec3[];
-const twoDegree = observerWindow(OBSERVER_1931);
-const tenDegree = observerWindow(OBSERVER_1964);
-const series = (values: number[], start = 380, step = 5) =>
-  values.map((v, i) => [start + i * step, v] as [number, number]);
+import { blackbody } from './blackbody';
+import {
+  LAMBDA,
+  twoDegree,
+  tenDegree,
+  series,
+  spectrumBand,
+  spectralPad,
+  cursor,
+  dot,
+} from './spectral-plot';
+
 // The historical CIE RGB table is only available on a 5 nm grid.
 const rgbCmfAt = (values: number[], lambda: number) => {
   const p = (lambda - LAMBDA[0]) / 5;
   const i = Math.min(Math.floor(p), values.length - 2);
   return values[i] + (values[i + 1] - values[i]) * (p - i);
 };
-const spectralColors = twoDegree.map((xyz) => css(chromaticityColor(xyz)));
-function spectrumBand(ctx: CanvasRenderingContext2D, f: Frame) {
-  const y = f.top + f.height + 22,
-    h = 5;
-  twoDegree.forEach((xyz, i) => {
-    const w = LAMBDA[0] + i;
-    const brightness = Math.min(xyz[1] * 3, 1);
-    ctx.globalAlpha = 0.25 + 0.75 * brightness;
-    ctx.fillStyle = spectralColors[i];
-    ctx.fillRect(f.sx(w - 0.5), y, f.sx(w + 0.5) - f.sx(w - 0.5) + 0.5, h);
-  });
-  ctx.globalAlpha = 1;
-}
-const spectralPad = { left: 56, right: 20, top: 24, bottom: 54 };
-function cursor(ctx: CanvasRenderingContext2D, f: Frame, lambda: number) {
-  ctx.save();
-  ctx.strokeStyle = INK.bright;
-  ctx.setLineDash([3, 3]);
-  ctx.beginPath();
-  ctx.moveTo(f.sx(lambda), f.top);
-  ctx.lineTo(f.sx(lambda), f.top + f.height);
-  ctx.stroke();
-  ctx.restore();
-}
-function dot(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  color: string,
-  radius = 4.5,
-) {
-  ctx.fillStyle = color;
-  ctx.strokeStyle = INK.canvas;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.arc(x, y, radius, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.fill();
-}
+const observerCredit = 'CIE 2019 · 10.25039/CIE.DS.xvudnb9b · CC BY-SA 4.0';
 function swatch(label: string, rgb: Vec3, note = '') {
   return el(
     'div',
@@ -121,7 +78,7 @@ function swatch(label: string, rgb: Vec3, note = '') {
 
 // ------------------------------------------------------------ CMF figures
 function cmfFigure(kind: 'xyz' | 'rgb') {
-  return ({ host, controls, readout }: FigureContext) => {
+  return ({ host, controls, readout, measure, provideCsv }: FigureContext) => {
     const curves =
       kind === 'xyz'
         ? ['x̄', 'ȳ', 'z̄'].map((name, i) => ({
@@ -153,14 +110,50 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
     );
     const tenPaths = ten.map((values) => series(values, LAMBDA[0], 1));
     let showTen = false;
-    let lastFrame: Frame | null = null;
+    provideCsv(
+      '导出 380–780 nm 逐纳米配色函数，标记历史 RGB 插值点',
+      () =>
+        twoDegree.map((xyz, i) => {
+          const nm = i + LAMBDA[0];
+          const xy = xyzToXy(xyz);
+          const uv = xyToUvPrime(xy);
+          const xy10 = showTen ? xyzToXy(tenDegree[i]) : null;
+          return {
+            wavelength_nm: nm,
+            selected: nm === lambda,
+            observer_2deg: observerCredit,
+            x_bar_2deg: xyz[0],
+            y_bar_2deg: xyz[1],
+            z_bar_2deg: xyz[2],
+            x_2deg: xy[0],
+            y_2deg: xy[1],
+            u_prime_2deg: uv[0],
+            v_prime_2deg: uv[1],
+            ...(xy10 && {
+              x_bar_10deg: ten[0][i],
+              y_bar_10deg: ten[1][i],
+              z_bar_10deg: ten[2][i],
+              x_10deg: xy10[0],
+              y_10deg: xy10[1],
+            }),
+            ...(kind === 'rgb' && {
+              r_bar: rgbCmfAt(RGB_CMF.r, nm),
+              g_bar: rgbCmfAt(RGB_CMF.g, nm),
+              b_bar: rgbCmfAt(RGB_CMF.b, nm),
+              rgb_interpolated: nm % 5 !== 0,
+            }),
+          };
+        }),
+      () => play.pause(),
+    );
+    let lastFrame: Frame | undefined;
     const info = el('div', { class: 'readout-list' });
     readout.append(info);
     const plot = createCanvas(
       host,
       (ctx, width, height) => {
         const f = frame(width, height, LAMBDA, range, spectralPad);
-        lastFrame = f;
+        if (ctx.canvas === plot.canvas) lastFrame = f;
         if (range[0] < 0) {
           ctx.fillStyle = '#e0797a14';
           ctx.fillRect(f.left, f.sy(0), f.width, f.top + f.height - f.sy(0));
@@ -232,12 +225,22 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
       kind === 'xyz' ? 'CIE 1931 配色函数' : 'CIE 1931 RGB 配色函数',
     );
     const update = () => {
+      probe.set(lambda, 1, ...LAMBDA, `${lambda} nm`);
       const values = curves.map((c) => curveValue(c.values));
       const xyz = twoDegree[lambda - LAMBDA[0]];
       const [x, y] = xyzToXy(xyz);
       const uv = xyToUvPrime([x, y]);
       const tenValues = tenDegree[lambda - LAMBDA[0]];
       const [x10, y10] = xyzToXy(tenValues);
+      const interpolated = kind === 'rgb' && lambda % 5 !== 0;
+      measure(
+        [interpolated ? 'λ · RGB 插值' : '波长 λ', lambda + ' nm'],
+        ...curves.map((c, i): [string, string] => [
+          c.name + (showTen ? ' · 2° / 10°' : ' · 2°'),
+          formatReadout(values[i], 5) +
+            (showTen ? ' / ' + tenValues[i].toFixed(5) : ''),
+        ]),
+      );
       info.replaceChildren(
         el(
           'strong',
@@ -301,168 +304,25 @@ function cmfFigure(kind: 'xyz' | 'rgb') {
           }),
         ),
       );
-    const stopProbe = probe(plot.canvas, (p) => {
-      if (!p || !lastFrame) return;
-      play.pause();
-      const value = Math.round(Math.min(Math.max(lastFrame.ix(p.x), 380), 780));
-      play.set(value);
-    });
+    const probe = axisProbe(
+      plot.canvas,
+      () => lastFrame,
+      (nm) => {
+        play.pause();
+        play.set(nm);
+      },
+    );
     update();
     return () => {
-      stopProbe();
+      probe.destroy();
       play.destroy();
       plot.destroy();
     };
   };
 }
 
-// ------------------------------------------------------------ blackbody
-/** Wien displacement constant, nm·K (CODATA 2018). */
-const WIEN = 2.897771955e6;
-const locus = spectralLocus();
-function blackbody({ host, controls, readout }: FigureContext) {
-  let temperature = 3000;
-  const reference = [2000, 3000, 4000, 5500, 6500, 10000].map((t) =>
-    series(blackbodySpd(t)),
-  );
-  const info = el('div', { class: 'readout-list' });
-  readout.append(info);
-  const planck = Array.from({ length: 80 }, (_, i) =>
-    blackbodyXy(1500 * (12000 / 1500) ** (i / 79)),
-  );
-  const plot = createCanvas(
-    host,
-    (ctx, width, height) => {
-      // A fixed scale allows comparison across temperatures, including
-      // the 2000 K red tail (7.147 at 780 nm relative to 560 nm).
-      const f = frame(width, height, LAMBDA, [0, 8], spectralPad);
-      axes(ctx, f, {
-        xTicks: ticks(400, 780, 50),
-        yTicks: ticks(0, 8, 1),
-        yFormat: (v) => v.toFixed(1),
-        xLabel: '波长 nm',
-        xLabelOffset: 48,
-        yLabel: '相对辐射（560 nm = 1）',
-      });
-      spectrumBand(ctx, f);
-      for (const curve of reference) polyline(ctx, f, curve, '#ffffff1c', 1);
-      const xy = blackbodyXy(temperature);
-      const color = css(chromaticityColor(xyToXYZ(xy)));
-      polyline(ctx, f, series(blackbodySpd(temperature)), color, 2.6);
-      label(
-        ctx,
-        `${Math.round(temperature)} K`,
-        f.left + 10,
-        f.top + 14,
-        INK.bright,
-        'left',
-        14,
-      );
-      // Inset: position on the Planckian locus.
-      const size = Math.min(170, f.width * 0.32);
-      const g = frame(
-        size,
-        size,
-        [0, 0.8],
-        [0, 0.9],
-        { left: 0, right: 0, top: 0, bottom: 0 },
-        true,
-      );
-      ctx.save();
-      ctx.translate(f.left + 16, f.top + 34);
-      ctx.fillStyle = '#161616e0';
-      ctx.fillRect(-6, -6, size + 12, size + 12);
-      polyline(ctx, g, [...locus, locus[0]], '#ffffff70', 1);
-      polyline(ctx, g, planck, '#ffffffa0', 1.2);
-      const [x, y] = xy;
-      dot(ctx, g.sx(x), g.sy(y), color);
-      ctx.restore();
-      plot.canvas.dataset.temperature = temperature.toFixed(0);
-    },
-    '黑体辐射光谱',
-  );
-  const update = () => {
-    const [x, y] = blackbodyXy(temperature);
-    const peak = WIEN / temperature;
-    const result = cctDuv([x, y]);
-    const uv = xyToUvPrime([x, y]);
-    info.replaceChildren(
-      el('strong', {}, `T = ${Math.round(temperature)} K`),
-      readoutTable(
-        ['参数', '读数', '单位'],
-        [
-          ['倒色温', (1e6 / temperature).toFixed(1), 'mired'],
-          ['峰值波长 λmax', peak.toFixed(0), 'nm'],
-          ['反算 CCT', result ? String(Math.round(result.cct)) : '—', 'K'],
-          ['Duv', result ? formatReadout(result.duv, 5) : '—', '—'],
-        ],
-      ),
-      el(
-        'span',
-        { class: 'muted' },
-        peak > 780 || peak < 380
-          ? '峰值超出本图波长范围'
-          : '峰值在本图波长范围内',
-      ),
-      readoutTable(
-        ['色度', '横坐标', '纵坐标'],
-        [
-          ['x · y', x.toFixed(4), y.toFixed(4)],
-          ['u′ · v′', uv[0].toFixed(4), uv[1].toFixed(4)],
-        ],
-      ),
-      swatch(
-        '色度示意',
-        chromaticityColor(xyToXYZ([x, y])),
-        `${displayName} · 负通道裁剪，最大线性通道归一为 1`,
-      ),
-    );
-    plot.redraw();
-  };
-  const play = playback({
-    id: 'temperature',
-    label: '色温',
-    min: 2000,
-    max: 10000,
-    step: 10,
-    value: temperature,
-    speed: 1600,
-    bounce: true,
-    format: (v) => `${Math.round(v)} K`,
-    onChange: (v) => {
-      temperature = v;
-      update();
-    },
-  });
-  controls.append(
-    step('', play.element),
-    step(
-      '常用色温',
-      el(
-        'div',
-        { class: 'segmented' },
-        ...[3200, 5600, 6500].map((k) =>
-          button(
-            `${k} K`,
-            () => {
-              play.pause();
-              play.set(k);
-            },
-            { class: 'segment' },
-          ),
-        ),
-      ),
-    ),
-  );
-  update();
-  return () => {
-    play.destroy();
-    plot.destroy();
-  };
-}
-
 // ------------------------------------------------------- additive light mixture
-function lightMixture({ host, controls, readout }: FigureContext) {
+function lightMixture({ host, controls, readout, measure }: FigureContext) {
   const locus = spectralLocus();
   const pairs = [
     {
@@ -546,6 +406,12 @@ function lightMixture({ host, controls, readout }: FigureContext) {
       const clipped = stimuli
         .filter((sample) => sample.clipped)
         .map((sample) => sample.name);
+      measure(
+        [pair.lamps[1] + ' 占比', share + '%'],
+        ['混合光 x', stimuli[1].xy[0].toFixed(4)],
+        ['混合光 y', stimuli[1].xy[1].toFixed(4)],
+        ['相对 Y', stimuli[1].Y.toFixed(2)],
+      );
       readout.replaceChildren(
         readoutTable(
           ['光源', 'x', 'y', '相对 Y'],
@@ -593,7 +459,7 @@ function lightMixture({ host, controls, readout }: FigureContext) {
 }
 
 // ------------------------------------------------------------ metamerism
-function metamerism({ host, controls, readout }: FigureContext) {
+function metamerism({ host, controls, readout, measure }: FigureContext) {
   const { first, second } = metamericPair();
   let illuminant: 'd65' | 'a' = 'd65';
   const spd = () => (illuminant === 'd65' ? D65_SPD : A_SPD);
@@ -649,6 +515,13 @@ function metamerism({ host, controls, readout }: FigureContext) {
     const [a, b] = stimuli.map((xyz) => bradford(xyz, white, D65));
     const delta = new Color('xyz-d65', a).deltaE2000(new Color('xyz-d65', b));
     const lightName = illuminant === 'd65' ? 'D65' : 'A';
+    const deltaText = delta.toFixed(delta < 0.01 ? 4 : 2);
+    measure(
+      ['光源', lightName],
+      ['样本 1 · 适配 Y', a[1].toFixed(4), css(displayRgb(a).rgb)],
+      ['样本 2 · 适配 Y', b[1].toFixed(4), css(displayRgb(b).rgb)],
+      ['适配后 ΔE₀₀', deltaText],
+    );
     const xyText = (xyz: Vec3) =>
       xyzToXy(xyz)
         .map((v) => v.toFixed(4))
@@ -661,11 +534,7 @@ function metamerism({ host, controls, readout }: FigureContext) {
       ),
       swatch('样本 1', displayRgb(a).rgb),
       swatch('样本 2', displayRgb(b).rgb),
-      el(
-        'span',
-        {},
-        `ΔE2000 = ${delta.toFixed(delta < 0.01 ? 4 : 2)}（适配后，CIELAB D50）`,
-      ),
+      el('span', {}, `ΔE2000 = ${deltaText}（适配后，CIELAB D50）`),
       readoutTable(
         ['xy 色度', '样本 1', '样本 2'],
         [
@@ -724,7 +593,7 @@ export function tm30Vectors(source: (typeof tm30.sources)[number]) {
     };
   });
 }
-function tm30Figure({ host, controls, readout }: FigureContext) {
+function tm30Figure({ host, controls, readout, measure }: FigureContext) {
   let source = tm30.sources[2];
   let view: 'vector' | 'spectrum' = 'vector';
   let bin = 0;
@@ -861,6 +730,14 @@ function tm30Figure({ host, controls, readout }: FigureContext) {
       0,
     );
     const pct = (v: number) => `${formatReadout(v, 1, true)}%`;
+    measure(
+      ['光源', source.name],
+      ['Rf', source.rf.toFixed(0)],
+      ['Rg', source.rg.toFixed(0)],
+      view === 'vector'
+        ? ['Rcs · h' + (bin + 1), pct(rcs[bin])]
+        : ['CCT', Math.round(source.cct) + ' K'],
+    );
     info.replaceChildren(
       el('strong', {}, source.name),
       readoutTable(
@@ -975,23 +852,42 @@ export function fitCameraSensitivity(
     total = 0;
   const channelError = [0, 0, 0],
     channelTotal = [0, 0, 0];
+  // Both views of a camera use its full native peak. Only the wavelengths
+  // in the fit are shown as measured points or offered for inspection.
+  const peak = Math.max(...camera.r, ...camera.g, ...camera.b);
   const fitted = samples.map(({ nm, sensor, observer: target }) => {
     const value = multiply(M, sensor);
-    value.forEach((v, axis) => {
-      error += (v - target[axis]) ** 2;
+    const residual = value.map((v, axis) => v - target[axis]) as Vec3;
+    residual.forEach((delta, axis) => {
+      error += delta ** 2;
       total += target[axis] ** 2;
-      channelError[axis] += (v - target[axis]) ** 2;
+      channelError[axis] += delta ** 2;
       channelTotal[axis] += target[axis] ** 2;
     });
-    return { nm, value };
+    return {
+      nm,
+      sensor,
+      normalized: sensor.map((v) => v / peak),
+      observer: target,
+      value,
+      residual,
+    };
   });
   return {
+    matrix: M,
+    peak,
     fitted,
     residual: Math.sqrt(error / total),
     channels: channelError.map((e, i) => Math.sqrt(e / channelTotal[i])),
   };
 }
-function cameraFigure({ host, controls, readout }: FigureContext) {
+function cameraFigure({
+  host,
+  controls,
+  readout,
+  measure,
+  provideCsv,
+}: FigureContext) {
   // Preserve Colour's dataset keys and show the camera model with its usual spelling.
   const choices = Object.keys(CAMERAS).map((id) => ({
     id,
@@ -1000,59 +896,99 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
   let choice = choices[0];
   let commonGrid = false;
   let fit: ReturnType<typeof fitCameraSensitivity>;
+  let lastFrame: Frame | undefined;
+  let nm = 550;
+  provideCsv('导出当前拟合网格的相机灵敏度、标准观察者、估计值与残差', () =>
+    fit.fitted.map((p) => ({
+      camera: choice.id,
+      grid: commonGrid ? 'common' : 'native',
+      wavelength_nm: p.nm,
+      selected: p.nm === nm,
+      sensor_R: p.sensor[0],
+      sensor_G: p.sensor[1],
+      sensor_B: p.sensor[2],
+      plotted_R: p.normalized[0],
+      plotted_G: p.normalized[1],
+      plotted_B: p.normalized[2],
+      observer_2deg: observerCredit,
+      x_bar: p.observer[0],
+      y_bar: p.observer[1],
+      z_bar: p.observer[2],
+      fit_X: p.value[0],
+      fit_Y: p.value[1],
+      fit_Z: p.value[2],
+      residual_X: p.residual[0],
+      residual_Y: p.residual[1],
+      residual_Z: p.residual[2],
+      relative_rms: fit.residual,
+      relative_rms_X: fit.channels[0],
+      relative_rms_Y: fit.channels[1],
+      relative_rms_Z: fit.channels[2],
+      ...Object.fromEntries(
+        fit.matrix.flatMap((row, i) =>
+          row.map((v, j) => [`matrix_${'XYZ'[i]}_${'RGB'[j]}`, v]),
+        ),
+      ),
+    })),
+  );
   const info = el('div', { class: 'readout-list' });
-  readout.append(info);
+  const local = el('div', { class: 'readout-list camera-residual' });
+  const coefficients = el('div');
+  readout.append(
+    info,
+    local,
+    el(
+      'details',
+      { class: 'source-details camera-matrix' },
+      el('summary', {}, '最小二乘拟合矩阵'),
+      coefficients,
+      el(
+        'p',
+        { class: 'inspector-hint' },
+        '每一行乘以同一波长的原表 RGB 列向量，得到一项配色函数估计值。上图为便于显示单独按峰值归一，矩阵使用原表数值。',
+      ),
+    ),
+  );
   const plot = createCanvas(
     host,
     (ctx, width, height) => {
-      const camera = CAMERAS[choice.id];
       const half = (height - 10) / 2;
       const top = frame(width, half, LAMBDA, [0, 1.05], {
         ...spectralPad,
         bottom: 30,
       });
-      const peak = Math.max(...camera.r, ...camera.g, ...camera.b);
+      if (ctx.canvas === plot.canvas) lastFrame = top;
       axes(ctx, top, {
         xTicks: ticks(400, 780, 50),
         yTicks: ticks(0, 1, 0.5),
         yLabel: '相机灵敏度（归一）',
         yFormat: (v) => v.toFixed(1),
       });
-      (['r', 'g', 'b'] as const).forEach((c, i) => {
-        const samples = series(
-          camera[c].map((v) => v / peak),
-          camera.start,
-          camera.step,
-        );
+      for (const i of [0, 1, 2]) {
+        const samples = fit.fitted.map((p): [number, number] => [
+          p.nm,
+          p.normalized[i],
+        ]);
         polyline(ctx, top, samples, SERIES[i], 1.4);
         for (const [nm, value] of samples)
           dot(ctx, top.sx(nm), top.sy(value), SERIES[i], 1.6);
-      });
-      label(
-        ctx,
-        choice.name,
-        top.left + 10,
-        top.top + 14,
-        INK.bright,
-        'left',
-        12,
-      );
+      }
+      cursor(ctx, top, nm);
+      label(ctx, choice.name, top.left, 11, INK.bright, 'left', 12);
+      label(ctx, `${nm} nm`, top.left + top.width, 11, INK.bright, 'right', 12);
       ctx.save();
       ctx.translate(0, half + 10);
-      const all = twoDegree.flat();
+      const all = [...twoDegree.flat(), ...fit.fitted.flatMap((p) => p.value)];
       const bottom = frame(
         width,
         half,
         LAMBDA,
-        [
-          Math.min(0, ...fit.fitted.flatMap((p) => p.value)) - 0.05,
-          Math.max(...all) * 1.08,
-        ],
+        [Math.min(0, ...all) - 0.05, Math.max(...all) * 1.08],
         spectralPad,
       );
       axes(ctx, bottom, {
         xTicks: ticks(400, 780, 50),
-        yTicks: ticks(0, bottom.y[1], 0.5),
+        yTicks: ticks(bottom.y[0], bottom.y[1], 0.5),
         xLabel: '波长 nm',
         xLabelOffset: 48,
         yLabel: '配色函数',
@@ -1080,20 +1016,67 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
           [6, 4],
         );
       });
+      cursor(ctx, bottom, nm);
       label(
         ctx,
-        '细实线：CIE x̄ȳz̄    虚线：相机灵敏度的最佳 3×3 线性组合',
-        bottom.left + 10,
-        bottom.top + 14,
+        '— CIE 1931 2°      ┄ 3×3 拟合',
+        bottom.left,
+        10,
         INK.text,
         'left',
         11,
       );
       ctx.restore();
       plot.canvas.dataset.camera = choice.id;
+      plot.canvas.dataset.lambda = String(nm);
     },
     '相机光谱灵敏度与人眼配色函数',
   );
+  const probe = axisProbe(plot.canvas, () => lastFrame, showSample);
+  function showSample(wavelength: number) {
+    // Switching cameras can change both the step and the covered range.
+    // Snap once to an actual fitted row, including the two endpoints.
+    const points = fit.fitted;
+    const start = points[0].nm;
+    const spacing = points[1].nm - start;
+    const i = Math.round((wavelength - start) / spacing);
+    const p = points[Math.min(points.length - 1, Math.max(0, i))];
+    nm = p.nm;
+    measure(
+      ['相机', choice.name],
+      ['波长 λ', nm + ' nm'],
+      ['拟合点', String(fit.fitted.length)],
+      ['相对 RMS 残差', (fit.residual * 100).toFixed(1) + '%'],
+    );
+    probe.set(nm, spacing, start, points[points.length - 1].nm, `${nm} nm`);
+    local.replaceChildren(
+      el('strong', {}, `${nm} nm · 拟合残差`),
+      readoutTable(
+        ['', 'CIE 2°', '拟合', '拟合 − CIE'],
+        ['x̄', 'ȳ', 'z̄'].map((name, axis) => [
+          name,
+          formatReadout(p.observer[axis]),
+          formatReadout(p.value[axis]),
+          formatReadout(p.residual[axis], 4, true),
+        ]),
+        10,
+      ),
+      el(
+        'p',
+        { class: 'step-note' },
+        `原表 RGB　${p.sensor.map((v) => formatReadout(v, 5)).join(' / ')}`,
+      ),
+    );
+    if (fit.peak !== 1)
+      local.append(
+        el(
+          'p',
+          { class: 'step-note' },
+          `图上 RGB　${p.normalized.map((v) => formatReadout(v, 5)).join(' / ')}`,
+        ),
+      );
+    plot.redraw();
+  }
   const update = () => {
     const camera = CAMERAS[choice.id];
     fit = fitCameraSensitivity(camera, commonGrid);
@@ -1114,7 +1097,16 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         ],
       ),
     );
-    plot.redraw();
+    coefficients.replaceChildren(
+      readoutTable(
+        ['', 'R', 'G', 'B'],
+        fit.matrix.map((row, i) => [
+          ['x̄', 'ȳ', 'z̄'][i],
+          ...row.map((v) => formatReadout(v, 5)),
+        ]),
+      ),
+    );
+    showSample(nm);
   };
   controls.append(
     step(
@@ -1139,9 +1131,16 @@ function cameraFigure({ host, controls, readout }: FigureContext) {
         },
       ),
     ),
+    step(
+      '取样',
+      stepNote('沿横轴取样，方向键逐点移动', '轻点或横拖曲线选取波长'),
+    ),
   );
   update();
-  return () => plot.destroy();
+  return () => {
+    probe.destroy();
+    plot.destroy();
+  };
 }
 
 const figures: FigureDef[] = [
@@ -1156,8 +1155,8 @@ const figures: FigureDef[] = [
     provenance: {
       method: '数值抽查',
       verification:
-        '380–780 nm 共 401 个波长。核对 418、442、498、517 nm 的配色函数或色度读数，覆盖两个视场。',
-      data: 'CIE 1931 2° 与 CIE 1964 10° 标准观察者（Colour Science 0.4.4）',
+        '逐行核对 2° 观察者 360–830 nm 的 471 行，绘图与 CSV 使用其中 380–780 nm 的 401 行。另核对 418、442、498、517 nm 的两个视场读数。',
+      data: 'CIE 1931 2° 取自 CIE 2019 原表（DOI 10.25039/CIE.DS.xvudnb9b，CC BY-SA 4.0），CIE 1964 10° 取自 Colour Science 0.4.4。',
       domain:
         '曲线和读数直接使用 1 nm 表值。CIE 1964 原表中从 560 nm 起缺省的 z̄₁₀，沿用 Colour 的零值约定。',
       approximation: `色样在 ${displayName} 线性通道中先裁剪负值，再将最大值归一为 1`,
@@ -1205,20 +1204,37 @@ const figures: FigureDef[] = [
   },
   {
     id: 'blackbody',
-    conditions: 'Planck · c₂ = 1.4388×10⁻² m·K · 560 nm 归一 · 2000–10000 K',
+    conditions:
+      'CIE 1931 2° · 380–780 nm / 5 nm · S(560 nm) = 1 · 2000–10000 K',
     reading:
-      '亮色曲线是当前温度下黑体的光谱（560 nm 处归一为 1），淡色曲线是六个参考温度；小图里的点是该温度在 xy 色度图普朗克轨迹上的位置。',
+      '实线为黑体光谱，虚线为对照光谱。沿横轴取样可比较同一波长的相对值，底色仅标示波长。',
     grade: 'reference',
     highlight:
-      '色温同样增加 1000 K，高色温端的色度位移更小。分别从 3000 K 和 8000 K 向上调 1000 K，比较小图中的位移与倒色温变化。滑块按开尔文等距取值，倒色温 mired = 10⁶/T。各曲线在 560 nm 归一，适合比较光谱形状。',
+      '选择 6504 K，比较黑体和 D65 在蓝端的光谱与 Duv。相关色温接近时，光谱仍可能差异明显。也可固定当前黑体，分别从 3000 K 和 8000 K 升温 1000 K，比较两次的色度距离 Δu′v′。高色温端的位移更小。倒色温 mired = 10⁶/T。',
     provenance: {
       method: '独立数值对照',
       verification:
-        '用 Colour Science 0.4.4 的黑体光谱积分核对普朗克轨迹，x、y 各分量的绝对容差为 10⁻⁹。另检查轨迹上的色温反算及范围两端。',
-      data: '普朗克公式直接计算',
+        '用 Colour Science 0.4.4 核对普朗克轨迹，xy 各分量容差 10⁻⁹。另对照六个温度的 610 nm 相对值、至 D65 的色度距离，以及独立数值寻优得到的光谱峰值。',
+      data: '普朗克公式与 Colour Science 0.4.4 的 CIE D65 光谱。对照白点取 BT.709 标称 xy (0.3127, 0.3290)，独立于截取的光谱窗口。',
       domain:
-        '光谱曲线显示 380–780 nm，每 5 nm 取样。色度与 CCT 采用完整 360–830 nm、1 nm 的 CIE 1931 2° 观察者，CCT 取 CIE 1960 uv 最近点。',
-      reference: 'CIE 015:2018（c₂ 取 ITS-90 值）',
+        '曲线按波长每 5 nm 取样，统一除以 560 nm 处的值。黑体色度按 360–830 nm、1 nm 的 CIE 1931 2° 观察者积分。CCT 和有符号 Duv 用 CIE 1960 uv。局部图箭头由当前黑体指向对照白点，虚线通过该对照色温在普朗克轨迹上的垂足。Δu′v′ 为两点在 CIE 1976 色度图中的欧氏距离，不含亮度。',
+      approximation: `纵轴随两条曲线调整，叠加六档时固定为 0–8。色样和光谱底色在 ${displayName} 中裁剪负线性通道，最大通道归一为 1。曲线高度表示相对光谱分布，不能据此比较灯具亮度。`,
+      reference:
+        'CIE 015:2018，c₂ = 1.4388×10⁻² m·K。波长域峰值 λmax = c₂ / (4.965114… × T)。',
+      links: [
+        {
+          label: 'CIE 标准光源 D65',
+          href: 'https://cie.co.at/datatable/cie-standard-illuminant-d65',
+        },
+        {
+          label: 'NIST · CCT 与 Duv',
+          href: 'https://www.nist.gov/publications/practical-use-and-calculation-cct-and-duv',
+        },
+        {
+          label: 'ITU-R BT.709 · 基色与白点',
+          href: 'https://www.itu.int/rec/R-REC-BT.709/en',
+        },
+      ],
     },
     mount: blackbody,
   },
@@ -1234,7 +1250,7 @@ const figures: FigureDef[] = [
       method: '数值抽查',
       verification:
         '按 CIE 1931 2° 表值核对 460 nm、610 nm 两端及等亮混合点。各贡献一半时，xy 约为 (0.1866, 0.0546)，Y = 0.20。',
-      data: 'CIE 1931 2° 配色函数及 A、D65 光谱，采用项目内的 Colour Science 数据。',
+      data: 'CIE 1931 2° 配色函数取自 CIE 2019 原表，A 与 D65 光谱取自 Colour Science 0.4.4。',
       domain:
         '两端分别归一到相对 Y = 0.20，按亮度占比在线性 XYZ 中加权，再求 xy。',
       approximation:
@@ -1297,14 +1313,14 @@ const figures: FigureDef[] = [
     conditions:
       'rawtoaces-data 与 NPL 光谱灵敏度表 · 对 x̄ȳz̄ 的最小二乘 3×3 拟合',
     reading:
-      '上图的点对应相机原表中的波长，连线便于跟踪各通道。下图细实线是 CIE 配色函数，虚线是用 3×3 矩阵拟合的结果。切换取样方式可按同一批波长比较相机。',
+      '上图仅显示参与拟合的相机采样点，按原表峰值归一。下图实线为 CIE 配色函数，虚线为同一网格的 3×3 矩阵拟合值。',
     grade: 'reference',
     highlight:
       '选「四机共同网格」可在同一组 29 个波长上比较相机的拟合残差。切换到各机原表网格，观察波段和间隔对拟合的影响。点数表示参与拟合的表格行数，仪器实际测量次数须查测量记录。',
     provenance: {
       method: '独立数值对照',
       verification:
-        '用 NumPy 对 Sigma SD Merrill 原始 NPL 表做最小二乘拟合，合计相对残差约 36.14%。四机对照另核对共同波长是否一致。',
+        '用 NumPy 独立核对四台相机、两种网格的矩阵系数、550 nm 拟合值和合计相对残差，绝对容差 10⁻⁹。Sigma SD Merrill 原表的合计相对残差约 36.14%。',
       data: 'ARRI D21（scitech，2017）、Sony α7S III（Weta Digital physlight，2025）：AMPAS rawtoaces-data，Apache-2.0；Nikon 5100、Sigma SD Merrill：NPL（Colour Science 0.4.4）',
       domain:
         '按所选网格逐波长等权拟合 CIE 1931 2°。各通道残差为误差向量范数除以目标向量范数，合计使用三个通道的全部分量。',

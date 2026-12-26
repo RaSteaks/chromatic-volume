@@ -7,14 +7,10 @@ import {
   displayGamut,
 } from './display';
 import { clamp, MAX_ZOOM, MIN_ZOOM, type LabState, type Vec3 } from './model';
+import type { plotGuides } from './targets';
 
 export interface VolumeData {
-  guides?: {
-    origin: Vec3;
-    originLabel: string;
-    ends: Vec3[];
-    labels: string[];
-  };
+  guides?: ReturnType<typeof plotGuides>;
   positions: Vec3[];
   /** Replace the array when colours change so camera frames can reuse display styles. */
   colors: Vec3[];
@@ -71,6 +67,15 @@ export class VolumeView {
   private points: Projected[] = [];
   /** Dot radius of the last frame in CSS px, for hit testing. */
   private radius = 0;
+  /** Annotations are painted above the depth-sorted lattice. Hit test in
+   * the same order, including when A and B share a projected position. */
+  private markers: {
+    index: number;
+    x: number;
+    y: number;
+    radius: number;
+    key?: DOMRect;
+  }[] = [];
   private unbindPointer?: () => void;
   private observer?: ResizeObserver;
   private sprites = new Map<string, HTMLCanvasElement>();
@@ -128,6 +133,21 @@ export class VolumeView {
         const rect = canvas.getBoundingClientRect();
         const x = event.clientX - rect.left,
           y = event.clientY - rect.top;
+        for (let i = this.markers.length - 1; i >= 0; i--) {
+          const marker = this.markers[i];
+          const key = marker.key;
+          if (
+            (key &&
+              x >= key.left &&
+              x <= key.right &&
+              y >= key.top &&
+              y <= key.bottom) ||
+            Math.hypot(marker.x - x, marker.y - y) <= marker.radius
+          ) {
+            onPick(marker.index);
+            return;
+          }
+        }
         const distance = (p: Projected) => Math.hypot(p.x - x, p.y - y);
         // Points are drawn back to front, so the frontmost disc covering the
         // pointer is the dot the user sees there.
@@ -308,24 +328,10 @@ export class VolumeView {
     ctx.fillStyle = '#161616';
     ctx.fillRect(0, 0, this.width, this.height);
     ctx.lineWidth = 1;
-    // Both views share camera and plot units; model-specific axis scaling is explicit in the inspector.
-    if (data.axes) {
-      for (let n = 0; n <= 8; n++) {
-        line(
-          [n / 8 - 0.5, -0.62, -0.5],
-          [n / 8 - 0.5, -0.62, 0.5],
-          '#ffffff07',
-        );
-        line(
-          [-0.5, -0.62, n / 8 - 0.5],
-          [0.5, -0.62, n / 8 - 0.5],
-          '#ffffff07',
-        );
-      }
-    }
-    const axisLabels: { point: Vec3; text: string; color: string }[] = [];
+    const axisLabels: { point: Projected; text: string; color: string }[] = [];
     const axes = data.axes;
     if (this.state.axes && axes) {
+      if (data.guides) this.drawBase(project, data.guides, data.cube);
       if (data.cube) {
         const edges = [
           [0, 1],
@@ -343,7 +349,7 @@ export class VolumeView {
         ];
         ctx.setLineDash([3, 5]);
         edges.forEach(([a, b]) =>
-          line(cubeCorners[a], cubeCorners[b], '#ffffff18'),
+          line(cubeCorners[a], cubeCorners[b], '#ffffff36'),
         );
         ctx.setLineDash([]);
       }
@@ -362,17 +368,27 @@ export class VolumeView {
               [0, 0.66, 0],
               [0, -0.55, 0.6],
             ]);
+      const rgb = axes.join('') === 'RGB';
+      const base = project(origin);
       ends.forEach((end, i) => {
-        line(origin, end, ['#c96e6c80', '#7fb59080', '#7b94d080'][i]);
+        const point = project(end);
+        // Head-on and overhead projections can put an endpoint exactly on
+        // the origin. Keep the full numeric axis in the canvas description.
+        if (Math.hypot(point.x - base.x, point.y - base.y) < 1) return;
+        line(
+          origin,
+          end,
+          rgb ? ['#de8585a0', '#89cc9ca0', '#819edca0'][i] : '#ffffff70',
+        );
         axisLabels.push({
-          point: end,
+          point,
           text: data.guides?.labels[i] ?? axes[i],
-          color: ['#d99191', '#9bc7a7', '#99ade1'][i],
+          color: rgb ? ['#f2a3a3', '#a7dab3', '#b1c7fc'][i] : '#e2e2e2',
         });
       });
       if (data.guides) {
         axisLabels.push({
-          point: origin,
+          point: base,
           text: data.guides.originLabel,
           color: '#a3a3a3',
         });
@@ -382,7 +398,7 @@ export class VolumeView {
       ctx.lineWidth = 0.6;
       data.origins.forEach((point, i) => {
         if (data.visible?.[i] !== false)
-          line(point, data.positions[i], '#b9a5fa35');
+          line(point, data.positions[i], '#95d2fa36');
       });
     }
     const lines = data.lines ?? [];
@@ -430,47 +446,110 @@ export class VolumeView {
       data.linesBehind ? lines.filter((l) => l.front) : lines,
       project,
     );
+    const occupied: DOMRect[] = [];
+    this.markers.length = 0;
+    const annotations = [];
     for (const [index, tag] of [
       [pinned, 'A'],
       [selected, pinned === null ? '' : 'B'],
     ] as const) {
       if (index === null) continue;
-      const point = this.points.find((p) => p.index === index);
-      if (!point) continue;
+      const order = this.points.findIndex((p) => p.index === index);
+      if (order < 0) continue;
+      const point = this.points[order];
       // A square and a circle remain distinguishable even on coincident samples.
       const x = Math.round(point.x * ratio) / ratio;
       const y = Math.round(point.y * ratio) / ratio;
       const r = Math.round((radius + 4) * ratio) / ratio;
+      if (x < -r || x > this.width + r || y < -r || y > this.height + r)
+        continue;
+      // The nearest visible dot at this projection need not be the
+      // inspected sample. Keep its true 3-D coordinates and depth order.
+      let covered = false;
+      for (let j = order + 1; j < count; j++) {
+        const front = this.points[j];
+        if ((front.x - x) ** 2 + (front.y - y) ** 2 <= (radius + 0.5) ** 2) {
+          covered = true;
+          break;
+        }
+      }
+      annotations.push({ index, tag, x, y, r, covered });
+      occupied.push(new DOMRect(x - r - 2, y - r - 2, 2 * r + 4, 2 * r + 4));
+    }
+    for (const { index, tag, x, y, r, covered } of annotations) {
+      if (this.state.axes && data.guides) {
+        // A plumb line is meaningful only at a defined coordinate endpoint.
+        const [px, , pz] = data.positions[index];
+        const foot = project([px, data.guides.origin[1], pz]);
+        const length = Math.hypot(foot.x - x, foot.y - y);
+        if (length > r + 5) {
+          ctx.save();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = '#ffffffb0';
+          ctx.setLineDash([3, 4]);
+          ctx.beginPath();
+          ctx.moveTo(
+            x + ((foot.x - x) * r) / length,
+            y + ((foot.y - y) * r) / length,
+          );
+          ctx.lineTo(foot.x, foot.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.ellipse(
+            foot.x,
+            foot.y,
+            4,
+            4 * Math.abs(Math.sin(this.state.pitch)),
+            0,
+            0,
+            2 * Math.PI,
+          );
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+      if (tag || covered) {
+        const marker: (typeof this.markers)[number] = {
+          index,
+          x,
+          y,
+          radius: Math.max(2, radius),
+        };
+        this.markers.push(marker);
+        const channels = displayChannels(data.colors[index]);
+        marker.key = this.sampleKey(
+          x,
+          y,
+          r,
+          tag,
+          index,
+          channels,
+          covered,
+          occupied,
+        );
+        // An opaque, unshaded centre identifies the selected point even
+        // through the foreground. The surrounding glyph denotes an overlay.
+        ctx.fillStyle = channelsCss(channels);
+        ctx.beginPath();
+        ctx.arc(x, y, marker.radius, 0, 2 * Math.PI);
+        ctx.fill();
+      }
       ctx.beginPath();
       if (tag === 'A') ctx.rect(x - r - 2, y - r - 2, 2 * r + 4, 2 * r + 4);
       else ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.strokeStyle = '#161616c0';
       ctx.lineWidth = 3;
       ctx.stroke();
-      ctx.strokeStyle = '#f3edff';
+      ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      if (tag) {
-        const left = clamp(
-          x + (tag === 'A' ? -r - 18 : r + 4),
-          0,
-          this.width - 14,
-        );
-        const top = clamp(y - 8, 0, this.height - 16);
-        if (x < -r || x > this.width + r || y < -r || y > this.height + r)
-          continue;
-        ctx.fillStyle = '#161616';
-        ctx.fillRect(left, top, 14, 16);
-        ctx.fillStyle = '#efefef';
-        ctx.font = '600 12px ui-monospace, monospace';
-        ctx.fillText(tag, left + 3, top + 12);
-      }
     }
     // Numeric endpoints often coincide with sampled black, white or primaries.
     // Draw labels last with a backing so points cannot hide the actual scale.
     ctx.font = '12px ui-monospace, monospace';
     for (const label of axisLabels) {
-      const point = project(label.point);
+      const point = label.point;
       if (
         point.x < 0 ||
         point.x > this.width ||
@@ -478,28 +557,196 @@ export class VolumeView {
         point.y > this.height
       )
         continue;
-      // Snap annotation backing to device pixels; keep the plotted data unrounded.
+      // Place the backing near its endpoint without painting over a picked
+      // point, an A/B marker or another axis value. Never move the samples.
       const textWidth = Math.ceil(ctx.measureText(label.text).width);
-      const x = clamp(
-        Math.round((point.x + 6) * ratio) / ratio,
-        2,
-        this.width - textWidth - 2,
-      );
-      const y = clamp(
-        Math.round((point.y - 6) * ratio) / ratio,
-        12,
-        this.height - 3,
-      );
-      ctx.fillStyle = '#161616';
-      ctx.fillRect(x - 2, y - 11, textWidth + 4, 14);
-      ctx.fillStyle = label.color;
-      ctx.fillText(label.text, x, y);
+      for (const [dx, dy] of [
+        [6, -6],
+        [-textWidth - 6, -6],
+        [6, 17],
+        [-textWidth - 6, 17],
+        [0, -radius - 11],
+        [0, radius + 20],
+      ]) {
+        const x = clamp(
+          Math.round((point.x + dx) * ratio) / ratio,
+          2,
+          this.width - textWidth - 2,
+        );
+        const y = clamp(
+          Math.round((point.y + dy) * ratio) / ratio,
+          12,
+          this.height - 3,
+        );
+        const box = new DOMRect(x - 2, y - 11, textWidth + 4, 14);
+        if (
+          occupied.some(
+            (other) =>
+              box.left < other.right &&
+              box.right > other.left &&
+              box.top < other.bottom &&
+              box.bottom > other.top,
+          )
+        )
+          continue;
+        occupied.push(box);
+        ctx.fillStyle = '#161616';
+        ctx.fillRect(box.x, box.y, box.width, box.height);
+        ctx.fillStyle = label.color;
+        ctx.fillText(label.text, x, y);
+        break;
+      }
     }
     if (this.canvas.dataset.points !== String(count))
       this.canvas.dataset.points = String(count);
     const camera = `${this.state.yaw.toFixed(3)},${this.state.pitch.toFixed(3)},${this.state.zoom.toFixed(3)}`;
     if (this.canvas.dataset.camera !== camera)
       this.canvas.dataset.camera = camera;
+  }
+  /** Put the numbered key in the least crowded nearby slot. The key
+   * is still a separate target when two projections completely coincide. */
+  private sampleKey(
+    x: number,
+    y: number,
+    r: number,
+    tag: string,
+    index: number,
+    channels: number[],
+    covered: boolean,
+    occupied: DOMRect[],
+  ) {
+    const ctx = this.context;
+    const fontSize = this.width >= 550 ? 15 : 12;
+    ctx.save();
+    ctx.font = `600 ${fontSize}px ui-monospace, monospace`;
+    // With extreme HDR extrapolations the shared fit can shrink a whole
+    // unit cube below one swatch width. Keep the colour at the projection
+    // and use neutral RGB codes in the key so it cannot look like a second cloud.
+    const chip = this.projectionScale * this.state.zoom >= fontSize;
+    const id = (tag ? tag + ' ' : '') + '#' + (index + 1);
+    const text = chip ? id : id + '  ' + channels.join('/');
+    const indent = chip ? fontSize + 10 : 6;
+    const w = Math.ceil(ctx.measureText(text).width) + indent + 6;
+    const h = fontSize + 10;
+    const side = x < this.width / 2 ? -1 : 1;
+    const vertical = y < this.height / 2 ? -1 : 1;
+    let key: DOMRect | undefined;
+    let best = Infinity;
+    for (const dy of [vertical, 0, -vertical]) {
+      for (const dx of [side, -side]) {
+        const gap = r + Math.min(30, this.width * 0.065);
+        const box = new DOMRect(
+          clamp(
+            Math.round(x + dx * gap - (dx < 0 ? w : 0)),
+            3,
+            this.width - w - 3,
+          ),
+          clamp(Math.round(y + dy * (r + h) - h / 2), 3, this.height - h - 3),
+          w,
+          h,
+        );
+        if (
+          occupied.some(
+            (other) =>
+              box.left < other.right + 3 &&
+              box.right > other.left - 3 &&
+              box.top < other.bottom + 3 &&
+              box.bottom > other.top - 3,
+          )
+        )
+          continue;
+        let hits = 0;
+        for (const p of this.points)
+          if (
+            p.x > box.left - this.radius &&
+            p.x < box.right + this.radius &&
+            p.y > box.top - this.radius &&
+            p.y < box.bottom + this.radius
+          )
+            hits++;
+        if (hits < best) {
+          best = hits;
+          key = box;
+        }
+        if (!best) break;
+      }
+      if (!best) break;
+    }
+    if (key) {
+      occupied.push(key);
+      const endX = clamp(x, key.left, key.right);
+      const endY = key.y + h / 2;
+      const length = Math.hypot(endX - x, endY - y);
+      ctx.beginPath();
+      ctx.moveTo(x + ((endX - x) * r) / length, y + ((endY - y) * r) / length);
+      ctx.lineTo(endX, endY);
+      ctx.strokeStyle = '#161616';
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      if (covered) ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = '#f3f3f3';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#161616';
+      ctx.fillRect(key.x, key.y, w, h);
+      ctx.strokeStyle = '#727272';
+      ctx.strokeRect(key.x + 0.5, key.y + 0.5, w - 1, h - 1);
+      if (chip) {
+        ctx.fillStyle = channelsCss(channels);
+        ctx.fillRect(key.x + 5, key.y + 5, fontSize, fontSize);
+        ctx.strokeStyle = '#ffffff80';
+        ctx.strokeRect(key.x + 5.5, key.y + 5.5, fontSize - 1, fontSize - 1);
+      }
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f3f3f3';
+      ctx.fillText(text, key.x + indent, endY);
+    }
+    ctx.restore();
+    return key;
+  }
+  /** Reference grid through the actual plotted origin. Cartesian grids
+   * divide the positive axis in quarters. Cylindrical models use equal
+   * radius steps, and HSL/HSV hexagons keep their six true vertices. */
+  private drawBase(
+    project: Project,
+    guides: NonNullable<VolumeData['guides']>,
+    cube: boolean,
+  ) {
+    const ctx = this.context;
+    const [x, y, z] = guides.origin;
+    const dx = guides.ends[0][0] - x;
+    const dz = guides.ends[2][2] - z;
+    const segment = (a: Vec3, b: Vec3) => {
+      const p = project(a);
+      const q = project(b);
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(q.x, q.y);
+    };
+    ctx.beginPath();
+    if (guides.grid === 'cartesian') {
+      const min = cube ? 0 : -1;
+      for (let v = min; v <= 1; v += 0.25) {
+        segment([x + v * dx, y, z + min * dz], [x + v * dx, y, z + dz]);
+        segment([x + min * dx, y, z + v * dz], [x + dx, y, z + v * dz]);
+      }
+    } else {
+      const sides = guides.grid === 'hexagon' ? 6 : 72;
+      for (let i = 0; i < sides; i++) {
+        const a = (i / sides) * 2 * Math.PI;
+        const b = ((i + 1) / sides) * 2 * Math.PI;
+        const point = (radius: number, angle: number): Vec3 => [
+          x + radius * Math.cos(angle),
+          y,
+          z + radius * Math.sin(angle),
+        ];
+        if (i % (sides / 6) === 0) segment(guides.origin, point(dx, a));
+        for (let n = 1; n <= 4; n++)
+          segment(point((n * dx) / 4, a), point((n * dx) / 4, b));
+      }
+    }
+    ctx.strokeStyle = '#ffffff21';
+    ctx.stroke();
   }
   private sprite(rgb: Vec3) {
     const channels = displayChannels(rgb);

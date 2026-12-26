@@ -221,7 +221,7 @@ test('the xy mixture uses luminance weights and reaches both original lights', a
   page,
 }) => {
   await page.goto('/?fig=light-mixture');
-  const cells = page.locator('.figure-readout .readout-grid > span');
+  const cells = page.locator('.figure-readout .readout-grid :is(th,td)');
   const share = page.getByRole('slider', { name: '第二光源占总亮度' });
   // Independent anchors from the CIE 1931 2° colour-matching values at 460 and 610 nm.
   await expect(cells).toHaveText([

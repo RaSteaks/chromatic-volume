@@ -1,4 +1,9 @@
-import { el } from '../dom';
+import { plateButton, platePainters, type Plate } from '../plate-source';
+import { canvasSettings } from '../display';
+import { readingStrip, type Reading } from '../presentation';
+import { csvRecovery } from '../csv-recovery';
+import { csvFile, type CsvRow } from '../csv';
+import { button, el } from '../dom';
 import {
   figureHref,
   figureNav,
@@ -9,8 +14,13 @@ import {
   type PlotModule,
   type StageId,
 } from '../shell';
-import { renderHighlight } from './highlight';
+import { insight, readings, renderHighlight } from './highlight';
 
+interface PlateDetails {
+  legend?: Plate['legend'];
+  notes?: string;
+  inset?: HTMLCanvasElement;
+}
 export interface FigureContext {
   /** Drawing area; figures append their own canvas(es). */
   host: HTMLElement;
@@ -18,6 +28,16 @@ export interface FigureContext {
   controls: HTMLElement;
   /** Live values beside the figure (numbers, swatches). */
   readout: HTMLElement;
+  /** Compact readings for presentation, small screens and figure plates. */
+  measure: (...entries: Reading[]) => void;
+  /** Supply the current state directly, including legends not painted on the canvas. */
+  describePlate: (read: () => PlateDetails) => void;
+  /** Export full-precision data from the active figure at click time. */
+  provideCsv: (
+    description: string,
+    rows: () => CsvRow[],
+    pause?: () => void,
+  ) => HTMLButtonElement;
 }
 /**
  * How far a figure can be trusted as a reference:
@@ -110,15 +130,146 @@ export function mountFigures(
 
   const nav = figureNav(stage, (entry) => entry.module !== 'volume', select);
   const title = el('h1', {});
-  const titleGrade = el('span', { class: 'figure-title-grade' });
+  const titleGrade = button(
+    '',
+    () => {
+      nav.presentation.reveal();
+      evidence.open = true;
+      sourceSummary.focus({ preventScroll: true });
+      sourceSummary.scrollIntoView({ block: 'start' });
+    },
+    { class: 'figure-grade', icon: 'book' },
+  );
+  titleGrade.setAttribute('aria-controls', 'figure-evidence');
+  const gradeText = el('span');
+  titleGrade.append(gradeText);
+  const actions = el('div', { class: 'figure-actions' });
+  const strip = readingStrip();
   const conditions = el('p', { class: 'figure-conditions' });
   const reading = el('p', { class: 'figure-reading' });
   const host = el('div', { class: 'figure-host' });
   const controls = el('div', { class: 'figure-controls' });
   const readout = el('div', { class: 'figure-readout' });
+  const inspector = el('aside', {
+    class: 'inspector figure-inspector',
+    'aria-label': '读数与看点',
+  });
   const highlight = el('div', { class: 'figure-highlight' });
   const sourceSummary = el('summary', {});
   const provenance = el('dl', { class: 'figure-provenance' });
+  const evidence = el(
+    'details',
+    { class: 'source-details', id: 'figure-evidence' },
+    sourceSummary,
+    provenance,
+  );
+  const exportNotice = el('div', { class: 'chart-download', hidden: true });
+  let dataUrl = '';
+  function releaseFile() {
+    exportNotice.hidden = true;
+    exportNotice.replaceChildren();
+    if (dataUrl) URL.revokeObjectURL(dataUrl);
+    dataUrl = '';
+  }
+  let pauseChart: (() => void) | undefined;
+  let plateDetails: (() => PlateDetails) | undefined;
+  const plate = plateButton(
+    () => pauseChart?.(),
+    (surface) => {
+      const plot = host.querySelector('canvas')!;
+      const { inset, legend, notes } = plateDetails?.() ?? {};
+      function renderChart(
+        source: HTMLCanvasElement,
+        width: number,
+        height: number,
+      ) {
+        const paint = platePainters.get(source);
+        if (!paint || current.id === 'bit-depth') {
+          // A resize while the dialog is open must not resample the
+          // original grey-code experiment when the paper colour changes.
+          const frozen = el('canvas', {
+            width: source.width,
+            height: source.height,
+          });
+          frozen.getContext('2d', canvasSettings)!.drawImage(source, 0, 0);
+          return frozen;
+        }
+        const image = surface(width, height);
+        const ctx = image.getContext('2d', canvasSettings)!;
+        ctx.fillStyle = '#161616';
+        ctx.fillRect(0, 0, width, height);
+        paint(ctx, width, height);
+        return image;
+      }
+      const graphic = renderChart(plot, inset ? 760 : 1120, 540);
+      const method = current.provenance;
+      return {
+        id: current.id,
+        title: figureTitle(current.id),
+        conditions: gradeNames[current.grade] + ' · ' + current.conditions,
+        readings: strip.values(),
+        caption: current.reading,
+        credit: [method.data, method.reference].filter(Boolean).join(' · '),
+        notes: [notes, method.approximation].filter(Boolean).join('　'),
+        graphic,
+        legend,
+        inset: inset ? renderChart(inset, 340, 290) : undefined,
+      };
+    },
+  );
+  const provideCsv: FigureContext['provideCsv'] = (
+    description,
+    rows,
+    pause,
+  ) => {
+    pauseChart = pause;
+    const download = button(
+      '导出 CSV',
+      () => {
+        // The readout must remain at the exact sample marked in the file.
+        pause?.();
+        releaseFile();
+        const snapshot = rows();
+        const file = csvFile(snapshot);
+        dataUrl = URL.createObjectURL(file);
+        // A click on a blob link cannot tell us whether an iframe allowed
+        // the transfer. Offer the frozen bytes without claiming delivery.
+        const retry = el(
+          'a',
+          {
+            class: 'button',
+            href: dataUrl,
+            download: `chromatic-volume-${current.id}.csv`,
+          },
+          '重新下载 CSV',
+        );
+        exportNotice.hidden = false;
+        exportNotice.replaceChildren(
+          el(
+            'span',
+            { role: 'status' },
+            `已生成 ${snapshot.length} 行 CSV。若下载未开始，可重试或复制快照。`,
+          ),
+          retry,
+          csvRecovery(file),
+          button(
+            '关闭导出提示',
+            () => {
+              releaseFile();
+              download.focus();
+            },
+            { class: 'icon-button', icon: 'close', iconOnly: true },
+          ),
+        );
+        retry.click();
+      },
+      { class: 'button subtle', icon: 'download' },
+    );
+    download.title = description;
+    download.setAttribute('aria-description', description);
+    actions.append(download);
+    return download;
+  };
 
   let pending: number | undefined;
   function cancelSelection() {
@@ -156,12 +307,27 @@ export function mountFigures(
   }
   function render() {
     unmount?.();
+    releaseFile();
+    pauseChart = undefined;
+    plateDetails = undefined;
+    actions.replaceChildren(nav.presentation.options, plate);
+    strip.update();
+    // An inspector or settings view can be several screens long. An in-place
+    // navigation should land at the new figure and its first reading.
+    inspector.scrollTop = 0;
+    host.parentElement!.scrollTop = 0;
     host.replaceChildren();
     controls.replaceChildren();
     readout.replaceChildren();
     const name = figureTitle(current.id);
     title.textContent = name;
-    titleGrade.replaceChildren(gradeTag(current.grade));
+    titleGrade.dataset.grade = current.grade;
+    gradeText.textContent = gradeNames[current.grade];
+    titleGrade.title = gradeTitles[current.grade];
+    titleGrade.setAttribute(
+      'aria-label',
+      `${gradeText.textContent} · 查看来源与近似`,
+    );
     conditions.textContent = current.conditions;
     reading.textContent = current.reading;
     renderHighlight(highlight, current.highlight);
@@ -196,9 +362,27 @@ export function mountFigures(
     nav.mark(current.id);
     host.dataset.figure = current.id;
     document.title = `${name} · ${stageOf(stage).name} · Chromatic Volume`;
-    unmount = current.mount({ host, controls, readout });
+    unmount = current.mount({
+      host,
+      controls,
+      readout,
+      provideCsv,
+      measure: strip.update,
+      describePlate: (read) => {
+        plateDetails = read;
+      },
+    });
   }
 
+  inspector.append(
+    el(
+      'div',
+      { class: 'inspector-content' },
+      readings('实时读数', readout),
+      insight(highlight),
+      evidence,
+    ),
+  );
   root.replaceChildren(
     el(
       'main',
@@ -221,29 +405,22 @@ export function mountFigures(
             el(
               'div',
               { class: 'figure-heading' },
-              el('div', { class: 'figure-title-row' }, title, titleGrade),
+              el(
+                'div',
+                { class: 'figure-title-row' },
+                title,
+                titleGrade,
+                actions,
+              ),
               conditions,
               reading,
+              exportNotice,
             ),
+            strip.element,
             host,
             controls,
           ),
-          el(
-            'aside',
-            { class: 'inspector figure-inspector', 'aria-label': '看点' },
-            el(
-              'div',
-              { class: 'inspector-content' },
-              highlight,
-              readout,
-              el(
-                'details',
-                { class: 'source-details' },
-                sourceSummary,
-                provenance,
-              ),
-            ),
-          ),
+          inspector,
         ),
       ),
     ),
@@ -264,14 +441,9 @@ export function mountFigures(
   window.addEventListener('pagehide', (event) => {
     cancelSelection();
     // A history-cache restore resumes this same figure, including its observers and controls.
-    if (!event.persisted) unmount?.();
+    if (!event.persisted) {
+      releaseFile();
+      unmount?.();
+    }
   });
-}
-
-export function gradeTag(grade: FigureGrade) {
-  return el(
-    'span',
-    { class: 'figure-grade', 'data-grade': grade, title: gradeTitles[grade] },
-    gradeNames[grade],
-  );
 }

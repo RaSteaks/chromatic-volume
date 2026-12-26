@@ -1,16 +1,27 @@
-import { canvasSettings, displayName, linearToDisplay } from '../display';
+import { displayName } from '../display';
 import Color from 'colorjs.io';
 import gamutData from '../data/gamuts.json' with { type: 'json' };
 import { el, toggle } from '../dom';
 import type { Vec3 } from '../model';
-import { multiply, xyToXYZ, xyzToXy, type Mat3 } from '../science/linear';
-import { XY_BOUNDARY_TOLERANCE } from '../science/chromaticity';
+import { D65_XY, xyToXYZ, xyzToXy } from '../science/linear';
+import {
+  area,
+  classifyChromaticity,
+  compareGamuts,
+  locus,
+  visibleBoundary,
+  visibleRegion,
+  type XY,
+} from '../science/chromaticity';
+import { drawFill } from './chromaticity-fill';
 import {
   blackbodyXy,
   cctDuv,
+  chromaticityDistance,
   daylightXy,
   isotherm,
   OBSERVER_1964,
+  planckianLocus,
   uvPrimeToXy,
   xyToUvPrime,
 } from '../science/spectral';
@@ -19,6 +30,7 @@ import type { FigureContext, FigureDef, FigureGroup } from './page';
 import { whiteAdaptation } from './white-adaptation';
 import {
   axes,
+  chartFont,
   chromaticityColor,
   createCanvas,
   crosshair,
@@ -40,141 +52,103 @@ import {
   type Frame,
 } from './plot';
 
-type XY = [number, number];
-const locus = gamutData.spectralLocus.xy as XY[];
-
-// --------------------------------------------------------------- horseshoe fill
-const XYZ_TO_LINEAR: Mat3 = [
-  [3.2409699419045226, -1.537383177570094, -0.4986107602930034],
-  [-0.9692436362808796, 1.8759675015077202, 0.04155505740717559],
-  [0.05563007969699366, -0.20397695888897652, 1.0569715142428786],
-];
-const encode = (v: number) =>
-  v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055;
-// Count a vertex only on the edge extending above the scanline. This keeps
-// the same even-odd boundary rule for the probe and the raster.
-function horizontalIntersections(polygon: XY[], y: number) {
-  const intersections: number[] = [];
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const [xi, yi] = polygon[i],
-      [xj, yj] = polygon[j];
-    if (yi > y !== yj > y)
-      intersections.push(((xj - xi) * (y - yi)) / (yj - yi) + xi);
-  }
-  return intersections;
-}
-
-function classifyChromaticity(polygon: XY[], point: XY) {
-  for (let i = 0; i < polygon.length; i++) {
-    const a = polygon[i],
-      b = polygon[(i + 1) % polygon.length];
-    const dx = b[0] - a[0],
-      dy = b[1] - a[1];
-    const lengthSquared = dx * dx + dy * dy;
-    const px = point[0] - a[0],
-      py = point[1] - a[1];
-    const t = lengthSquared
-      ? Math.max(0, Math.min(1, (px * dx + py * dy) / lengthSquared))
-      : 0;
-    if ((px - t * dx) ** 2 + (py - t * dy) ** 2 <= XY_BOUNDARY_TOLERANCE ** 2)
-      return 'boundary';
-  }
-  const crossings = horizontalIntersections(polygon, point[1]);
-  return crossings.filter((x) => point[0] < x).length % 2
-    ? 'inside'
-    : 'outside';
-}
-const fillCache = new Map<string, HTMLCanvasElement>();
-/** Raster of displayable chromaticities inside a polygon given in plot units. */
-function horseshoeFill(
-  f: Frame,
-  polygon: XY[],
-  toXy: (p: XY) => XY,
-  key: string,
-  opacity = 1,
-) {
-  const scale = 0.5;
-  const w = Math.max(1, Math.round(f.width * scale)),
-    h = Math.max(1, Math.round(f.height * scale));
-  const cacheKey = `${key}|${w}|${h}|${f.x}|${f.y}|${opacity}`;
-  let image = fillCache.get(cacheKey);
-  if (!image) {
-    image = document.createElement('canvas');
-    image.width = w;
-    image.height = h;
-    // Filled in the display space, so a Display P3 canvas shows chromaticities beyond sRGB.
-    const ctx = image.getContext('2d', canvasSettings)!;
-    const data = ctx.createImageData(w, h, canvasSettings);
-    for (let py = 0; py < h; py++) {
-      const row = f.y[1] - ((py + 0.5) / h) * (f.y[1] - f.y[0]);
-      // All pixels in this row cross the same edges. Keep the pixel-centre
-      // comparisons in plot units, including when the view crops the locus.
-      const crossings = horizontalIntersections(polygon, row).sort(
-        (a, b) => a - b,
-      );
-      let edge = 0;
-      for (let px = 0; px < w; px++) {
-        const column = f.x[0] + ((px + 0.5) / w) * (f.x[1] - f.x[0]);
-        while (edge < crossings.length && column >= crossings[edge]) edge++;
-        if (edge === crossings.length) break;
-        if (edge % 2 === 0) continue;
-        const xyz = xyToXYZ(toXy([column, row]));
-        const linear = linearToDisplay(multiply(XYZ_TO_LINEAR, xyz));
-        const peak = Math.max(0, linear[0], linear[1], linear[2]) || 1;
-        const o = (py * w + px) * 4;
-        for (let c = 0; c < 3; c++) {
-          data.data[o + c] = Math.round(
-            encode(Math.max(0, linear[c]) / peak) * 255 * opacity +
-              20 * (1 - opacity),
-          );
-        }
-        data.data[o + 3] = 255;
-      }
-    }
-    ctx.putImageData(data, 0, 0);
-    if (fillCache.size > 12) fillCache.clear();
-    fillCache.set(cacheKey, image);
-  }
-  return image;
-}
-function drawFill(
+/** Place annotations in the data rectangle, leaving the title, axes and
+ * legends their own margins. Only the label moves, never its anchor. */
+function annotation(
   ctx: CanvasRenderingContext2D,
   f: Frame,
-  polygon: XY[],
-  toXy: (p: XY) => XY,
-  key: string,
-  opacity = 1,
+  occupied: DOMRect[],
+  text: string,
+  x: number,
+  y: number,
+  nx: number,
+  ny: number,
+  size: number,
 ) {
-  ctx.save();
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(
-    horseshoeFill(f, polygon, toXy, key, opacity),
-    f.left,
-    f.top,
-    f.width,
-    f.height,
-  );
-  ctx.restore();
+  if (
+    x < f.left - 0.1 ||
+    x > f.left + f.width + 0.1 ||
+    y < f.top - 0.1 ||
+    y > f.top + f.height + 0.1
+  )
+    return;
+  const w = ctx.measureText(text).width + 6;
+  const h = size + 6;
+  if (w > f.width || h > f.height) return;
+  for (const [dist, offset] of [
+    [1, 0],
+    [1, 1],
+    [1, -1],
+    [2, 0],
+    [2, 1],
+    [2, -1],
+    [-1, 0],
+    [-1, 1],
+    [-1, -1],
+  ]) {
+    const cx = x + nx * dist * (8 + w / 2) - ny * offset * w;
+    const cy = y + ny * dist * (8 + h / 2) + nx * offset * h;
+    const box = new DOMRect(
+      Math.max(f.left, Math.min(cx - w / 2, f.left + f.width - w)),
+      Math.max(f.top, Math.min(cy - h / 2, f.top + f.height - h)),
+      w,
+      h,
+    );
+    if (
+      occupied.some(
+        (other) =>
+          box.left < other.right &&
+          box.right > other.left &&
+          box.top < other.bottom &&
+          box.bottom > other.top,
+      )
+    )
+      continue;
+    if (x > box.left && x < box.right && y > box.top && y < box.bottom)
+      continue;
+    occupied.push(box);
+    const midX = box.x + w / 2,
+      midY = box.y + h / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(midX, midY);
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = '#ffffff96';
+    ctx.stroke();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = INK.canvas;
+    ctx.fillStyle = INK.bright;
+    ctx.strokeText(text, midX, midY);
+    ctx.fillText(text, midX, midY);
+    ctx.restore();
+    return;
+  }
 }
+
 function wavelengthTicks(
   ctx: CanvasRenderingContext2D,
   f: Frame,
   points: XY[],
-  center: XY = [0.33, 0.33],
-  yTicks: number[] = [],
-  marks = [460, 480, 490, 500, 510, 520, 540, 560, 580, 600, 620, 700],
+  center: XY,
+  occupied: DOMRect[],
+  size: number,
 ) {
   ctx.save();
-  ctx.font = '11px ui-monospace, monospace';
-  ctx.fillStyle = INK.text;
+  ctx.font = `${size}px ui-monospace, monospace`;
   ctx.strokeStyle = INK.text;
-  const compact = f.width < 340;
-  for (const w of marks) {
+  const compact = f.width < 310;
+  for (const w of [
+    460, 480, 490, 500, 510, 520, 540, 560, 580, 600, 620, 700,
+  ]) {
     const i =
       (w - gamutData.spectralLocus.start) / gamutData.spectralLocus.step;
     const [x, y] = points[i];
     const dx = x - center[0],
-      dy = y - center[1];
+      dy = center[1] - y;
     const length = Math.hypot(dx, dy);
     const nx = dx / length,
       ny = dy / length;
@@ -182,53 +156,10 @@ function wavelengthTicks(
       sy = f.sy(y);
     ctx.beginPath();
     ctx.moveTo(sx, sy);
-    ctx.lineTo(sx + nx * 6, sy - ny * 6);
+    ctx.lineTo(sx + nx * 6, sy + ny * 6);
     ctx.stroke();
-    // Every tick remains on the locus. Space out the numbers near the green shoulder.
-    if (compact && (w - 460) % 40 !== 0) continue;
-    ctx.textAlign = nx > 0.2 ? 'left' : nx < -0.2 ? 'right' : 'center';
-    ctx.textBaseline = ny > 0.2 ? 'bottom' : ny < -0.2 ? 'top' : 'middle';
-    let labelX = sx + nx * 9;
-    if (
-      compact &&
-      ctx.textAlign === 'right' &&
-      labelX - ctx.measureText(String(w)).width < f.left
-    ) {
-      ctx.textAlign = 'left';
-      labelX = sx + 5;
-    }
-    const labelY = sy - ny * 9;
-    // A number left of the plot shares the column of y-axis tick labels; where
-    // it would sit on one (520 nm beside the top tick), start it inside the plot.
-    const textWidth = ctx.measureText(String(w)).width;
-    const leftEdge =
-      ctx.textAlign === 'right'
-        ? labelX - textWidth
-        : ctx.textAlign === 'center'
-          ? labelX - textWidth / 2
-          : labelX;
-    const midY =
-      ctx.textBaseline === 'bottom'
-        ? labelY - 5.5
-        : ctx.textBaseline === 'top'
-          ? labelY + 5.5
-          : labelY;
-    if (
-      leftEdge < f.left &&
-      yTicks.some((v) => Math.abs(f.sy(v) - midY) < 11)
-    ) {
-      ctx.textAlign = 'left';
-      labelX = f.left + 3;
-    }
-    if (compact) {
-      // Some labels sit on the bright spectral fill at phone sizes.
-      ctx.save();
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = INK.canvas;
-      ctx.strokeText(String(w), labelX, labelY);
-      ctx.restore();
-    }
-    ctx.fillText(String(w), labelX, labelY);
+    if (!compact || (w - 460) % 40 === 0)
+      annotation(ctx, f, occupied, String(w), sx, sy, nx, ny, size);
   }
   ctx.restore();
 }
@@ -245,19 +176,14 @@ const gamuts = [
   { id: 'camera-arri4', name: 'ARRI Wide Gamut 4' },
   { id: 'dwg-linear', name: 'DaVinci Wide Gamut' },
 ];
-/** Native primaries (no white-point adaptation) from each space's own matrix. */
-function primaries(id: string): XY[] {
-  const M = (Color.Space.get(id) as unknown as { M: { toXYZ: number[][] } }).M
-    .toXYZ;
-  return [0, 1, 2].map((c) => xyzToXy([M[0][c], M[1][c], M[2][c]]));
-}
-const gamutPrimaries = gamuts.map((g) => ({ ...g, xy: primaries(g.id) }));
+/** Native primaries and adopted white, before chromatic adaptation. */
+export const gamutPrimaries = gamuts.map((gamut) => {
+  const space = Color.Space.get(gamut.id);
+  const m = space.M.toXYZ;
+  const xy = [0, 1, 2].map((c) => xyzToXy([m[0][c], m[1][c], m[2][c]]));
+  return { ...gamut, xy, white: xyzToXy(space.white) };
+});
 
-let planckian: XY[] | null = null;
-const planckianLocus = () =>
-  (planckian ??= Array.from({ length: 120 }, (_, i) =>
-    blackbodyXy(1000 * 100 ** (i / 119)),
-  ));
 const daylight = Array.from({ length: 60 }, (_, i) =>
   daylightXy(4000 + (21000 * i) / 59),
 );
@@ -273,24 +199,126 @@ const fromPlane =
     plane === 'uv' ? uvPrimeToXy(p) : p;
 const locus10 = OBSERVER_1964.xyz.map(([x, y, z]) => xyzToXy([x, y, z]));
 
-function horseshoe({ host, controls, readout }: FigureContext) {
+/** CCT and Duv refer to the CIE 1960 uv locus. Only report them within
+ * the supported distance, even if a more distant normal can be found. */
+function probeReading(xy: XY, gamut: (typeof gamutPrimaries)[number]) {
+  const region = visibleRegion(xy);
+  const physical = region !== 'outside';
+  const nearest = physical ? cctDuv(xy) : null;
+  return {
+    xy,
+    uv: xyToUvPrime(xy),
+    region,
+    gamutRegion: physical ? classifyChromaticity(gamut.xy, xy) : null,
+    whiteDistance: physical ? chromaticityDistance(xy, gamut.white) : null,
+    temperature: nearest && Math.abs(nearest.duv) <= 0.05 ? nearest : null,
+    tooDistant: !!nearest && Math.abs(nearest.duv) > 0.05,
+  };
+}
+
+// Legends have a separate margin from the numeric scale. The probe and
+// the renderer must agree on this rectangle at every zoom.
+const stackedLegendWidth = 640;
+export function chromaticityFrame(width: number, height: number, x: XY, y: XY) {
+  const pad =
+    width < stackedLegendWidth
+      ? { left: 52, right: 24, top: 38, bottom: 88 }
+      : { left: 64, right: 48, top: 52, bottom: 52 };
+  return frame(width, height, x, y, pad, true);
+}
+
+function horseshoe({
+  host,
+  controls,
+  readout,
+  measure,
+  describePlate,
+  provideCsv,
+}: FigureContext) {
   let gamutIndex = 0;
+  let comparison = gamutPrimaries.find((g) => g.id === 'p3-linear')!;
   let view: 'primaries' | 'full' | 'zoom' = 'primaries';
   let plane: Plane = 'uv';
   let showTen = false;
   let point: XY | null = null;
+  let locked = false;
   const references: { id: string; name: string; xy: XY | null }[] = [
     { id: 'free', name: '自由取点', xy: null },
-    { id: 'd65', name: 'D65 白点', xy: [0.3127, 0.329] },
+    { id: 'manual', name: '输入 xy', xy: D65_XY },
+    { id: 'd65', name: 'D65 白点', xy: D65_XY },
     { id: 'planck6504', name: '6504 K 黑体', xy: blackbodyXy(6504) },
     { id: 'planck99000', name: '99000 K 黑体', xy: blackbodyXy(99000) },
   ];
   let reference = references[0];
+  const metricsFor = (gamut: typeof comparison) => ({
+    xy: compareGamuts(gamut.xy, comparison.xy),
+    uv: compareGamuts(
+      gamut.xy.map(xyToUvPrime),
+      comparison.xy.map(xyToUvPrime),
+    ),
+  });
+  const percent = (v: number) => (100 * v).toFixed(2) + '%';
+  describePlate(() => {
+    const gamut = gamutPrimaries[gamutIndex];
+    const result = metricsFor(gamut)[plane];
+    return {
+      notes: `${plane === 'xy' ? 'xy' : 'u′v′'} · ${gamut.name} 相对 ${comparison.name}，面积比 ${percent(result.ratio)}，交集覆盖率 ${percent(result.coverage)}。分母为对照三角形面积，包含虚基色，未计亮度。`,
+    };
+  });
+  provideCsv(
+    '导出九种色域的原生基色、白点、面积比和覆盖率，所选行附带当前取样坐标',
+    () =>
+      gamutPrimaries.map((gamut, index) => {
+        const result = metricsFor(gamut);
+        const [red, green, blue] = gamut.xy;
+        const reading =
+          index === gamutIndex && point ? probeReading(point, gamut) : null;
+        return {
+          gamut: gamut.name,
+          selected: index === gamutIndex,
+          reference: comparison.name,
+          red_x: red[0],
+          red_y: red[1],
+          green_x: green[0],
+          green_y: green[1],
+          blue_x: blue[0],
+          blue_y: blue[1],
+          white_x: gamut.white[0],
+          white_y: gamut.white[1],
+          xy_area_ratio: result.xy.ratio,
+          xy_coverage: result.xy.coverage,
+          uv_prime_area_ratio: result.uv.ratio,
+          uv_prime_coverage: result.uv.coverage,
+          probe_x: reading?.xy[0] ?? null,
+          probe_y: reading?.xy[1] ?? null,
+          probe_u_prime: reading?.uv[0] ?? null,
+          probe_v_prime: reading?.uv[1] ?? null,
+          probe_visible_region: reading?.region ?? null,
+          probe_gamut_region: reading?.gamutRegion ?? null,
+          probe_cct_K: reading?.temperature?.cct ?? null,
+          probe_duv: reading?.temperature?.duv ?? null,
+          probe_delta_uv_prime_white: reading?.whiteDistance ?? null,
+        };
+      }),
+    () => cycle.pause(),
+  );
   const gamutInfo = el('div', { class: 'readout-list' });
   const probeInfo = el('div', { class: 'readout-list' });
-  readout.append(probeInfo, gamutInfo);
-  // Below this width the legend needs its own lines beneath the axes.
-  const stackedLegendWidth = 560;
+  const outsideView = el(
+    'p',
+    { class: 'step-note', hidden: true },
+    '取样点在当前视野外，读数仍保留。',
+  );
+  const metrics = el('div', { class: 'readout-list gamut-metrics' });
+  const compareSelect = select('对照色域', gamuts, comparison.id, (id) => {
+    comparison = gamutPrimaries.find((g) => g.id === id)!;
+    update();
+  });
+  readout.append(
+    gamutInfo,
+    el('div', { class: 'readout-list' }, compareSelect, metrics),
+    el('div', { class: 'readout-list' }, probeInfo, outsideView),
+  );
   const frameFor = (width: number, height: number) => {
     const ranges: Record<Plane, [[number, number], [number, number]][]> = {
       xy: [
@@ -317,7 +345,9 @@ function horseshoe({ host, controls, readout }: FigureContext) {
     const [x, y] = ranges[plane][view === 'zoom' ? 1 : 0];
     if (view === 'primaries') {
       // Work in the chosen plane: imaginary primaries can have negative y or v′.
-      const vertices = gamutPrimaries[gamutIndex].xy.map(toPlane(plane));
+      const vertices = [...gamutPrimaries[gamutIndex].xy, ...comparison.xy].map(
+        toPlane(plane),
+      );
       for (const [axis, bounds] of [x, y].entries()) {
         const values = vertices.map((p) => p[axis]);
         const min = Math.min(...values),
@@ -328,12 +358,7 @@ function horseshoe({ host, controls, readout }: FigureContext) {
           bounds[1] = Math.ceil((max + 0.02) * 10) / 10;
       }
     }
-    // Keep the legend out of the narrow plot; probing uses these same margins.
-    const pad =
-      width < stackedLegendWidth
-        ? { left: 52, right: 24, top: 38, bottom: 88 }
-        : undefined;
-    return frame(width, height, x, y, pad, true);
+    return chromaticityFrame(width, height, x, y);
   };
   const plot = createCanvas(
     host,
@@ -343,7 +368,14 @@ function horseshoe({ host, controls, readout }: FigureContext) {
       const P = toPlane(plane);
       const names = plane === 'uv' ? ['u′', 'v′'] : ['x', 'y'];
       const shape = locus.map(P);
-      drawFill(ctx, f, shape, fromPlane(plane), plane, zoomed ? 0.55 : 0.85);
+      drawFill(
+        ctx,
+        f,
+        visibleBoundary.map(P),
+        fromPlane(plane),
+        plane,
+        zoomed ? 0.55 : 0.85,
+      );
       const step = zoomed ? 0.04 : 0.1;
       axes(ctx, f, {
         xTicks: ticks(f.x[0], f.x[1], step),
@@ -358,14 +390,25 @@ function horseshoe({ host, controls, readout }: FigureContext) {
         const ten = locus10.map(P);
         polyline(ctx, f, [...ten, ten[0]], '#f0b35e', 1.2, [5, 3]);
       }
+      const planck = planckianLocus().map(P);
+      polyline(ctx, f, planck, '#161616', 2.2);
+      polyline(ctx, f, planck, '#f6f1e8', 1.2);
+      polyline(ctx, f, daylight.map(P), '#7ea6e8', 1.4, [4, 3]);
+      const gamut = gamutPrimaries[gamutIndex];
+      if (comparison.id !== gamut.id) {
+        const reference = comparison.xy.map(P);
+        const path = [...reference, reference[0]];
+        polyline(ctx, f, path, INK.canvas, 3.5, [6, 4]);
+        polyline(ctx, f, path, '#ffdb90', 1.8, [6, 4]);
+      }
+      const triangle = gamut.xy.map(P);
+      polyline(ctx, f, [...triangle, triangle[0]], INK.canvas, 3.5);
+      polyline(ctx, f, [...triangle, triangle[0]], INK.bright, 1.8);
+      // Draw numbers above lines while preserving the positions of the primaries.
+      const occupied: DOMRect[] = [];
+      const size = chartFont(width, 11);
       if (!zoomed) {
-        wavelengthTicks(
-          ctx,
-          f,
-          shape,
-          P([0.3127, 0.329]),
-          ticks(f.y[0], f.y[1], step),
-        );
+        wavelengthTicks(ctx, f, shape, P(D65_XY), occupied, size);
         const first = shape[0],
           last = shape[shape.length - 1];
         label(
@@ -378,54 +421,86 @@ function horseshoe({ host, controls, readout }: FigureContext) {
           11,
         );
       }
-      const planck = planckianLocus().map(P);
-      polyline(ctx, f, planck, '#161616', 2.2);
-      polyline(ctx, f, planck, '#f6f1e8', 1.2);
-      polyline(ctx, f, daylight.map(P), '#7ea6e8', 1.4, [4, 3]);
       for (const t of [2000, 2500, 3000, 4000, 5000, 6500, 10000]) {
         const line = isotherm(t, 0.02).map(P);
         polyline(ctx, f, line, '#f6f1e8a0', 1);
-        if (zoomed || t === 2000 || t === 10000) {
+        // Retain all isotherms. The warm end has too little room for
+        // adjacent temperature labels on a narrow, magnified xy diagram.
+        const annotate = zoomed
+          ? f.width >= 420 || [2000, 4000, 6500, 10000].includes(t)
+          : f.width >= 340 && (t === 2000 || t === 10000);
+        if (annotate) {
           const [x, y] = line[1];
-          label(
+          ctx.save();
+          ctx.font = `${size}px ui-monospace, monospace`;
+          annotation(
             ctx,
+            f,
+            occupied,
             `${t} K`,
-            f.sx(x) + 3,
-            f.sy(y) - 6,
-            INK.bright,
-            'left',
-            11,
+            f.sx(x),
+            f.sy(y),
+            0.7,
+            -0.7,
+            size,
           );
+          ctx.restore();
         }
       }
-      const gamut = gamutPrimaries[gamutIndex];
-      const triangle = gamut.xy.map(P);
-      polyline(ctx, f, [...triangle, triangle[0]], '#161616', 3.2);
-      polyline(ctx, f, [...triangle, triangle[0]], INK.bright, 1.6);
+      // White points are native to each RGB space. Draw the comparison
+      // square first, so it remains identifiable when both whites coincide.
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(f.left, f.top, f.width, f.height);
+      ctx.clip();
+      for (const [i, item] of [comparison, gamut].entries()) {
+        const [x, y] = P(item.white);
+        const cx = f.sx(x);
+        const cy = f.sy(y);
+        ctx.beginPath();
+        if (i === 1) ctx.arc(cx, cy, 3.5, 0, 2 * Math.PI);
+        else ctx.rect(cx - 7, cy - 7, 14, 14);
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = INK.canvas;
+        ctx.stroke();
+        ctx.lineWidth = 1.75;
+        ctx.strokeStyle = i === 1 ? INK.bright : '#ffdb90';
+        ctx.stroke();
+      }
+      ctx.restore();
       // The data rectangle fits the selected primaries. The legend belongs
       // to the canvas so it stays put when the coordinate range changes.
-      label(ctx, gamut.name, 20, 12, INK.bright, 'left', 13);
+      label(ctx, '— ' + gamut.name, 16, 14, INK.bright, 'left', size + 1);
+      if (gamut.id !== comparison.id) {
+        label(
+          ctx,
+          '┄ ' + comparison.name,
+          width < stackedLegendWidth ? width - 14 : 16,
+          width < stackedLegendWidth ? 14 : 35,
+          '#ffdb90',
+          width < stackedLegendWidth ? 'right' : 'left',
+          size + 1,
+        );
+      }
       const loci = '— 普朗克轨迹  ┄ CIE 日光轨迹';
       const isotherms = `等色温线 ±0.02 Duv${showTen ? '  ┄ CIE 1964 10° 轨迹' : ''}`;
       if (width < stackedLegendWidth) {
         label(ctx, loci, 20, height - 32);
         label(ctx, isotherms, 20, height - 15);
       } else {
-        label(
-          ctx,
-          `${loci}  | ${isotherms}`,
-          width - 20,
-          12,
-          INK.text,
-          'right',
-          11,
-        );
+        label(ctx, loci, width - 20, 14, INK.text, 'right', size);
+        label(ctx, isotherms, width - 20, 35, INK.text, 'right', size);
       }
+      outsideView.hidden = true;
       if (point) {
         const [px, py] = P(point);
-        crosshair(ctx, f, f.sx(px), f.sy(py));
+        const inView =
+          px >= f.x[0] && px <= f.x[1] && py >= f.y[0] && py <= f.y[1];
+        outsideView.hidden = inView;
+        if (inView) crosshair(ctx, f, f.sx(px), f.sy(py));
       }
       plot.canvas.dataset.gamut = gamut.id;
+      plot.canvas.dataset.comparison = comparison.id;
       plot.canvas.dataset.plane = plane;
       plot.canvas.setAttribute(
         'aria-description',
@@ -435,33 +510,61 @@ function horseshoe({ host, controls, readout }: FigureContext) {
     'CIE 色度图：光谱轨迹、普朗克轨迹与色域三角形；指针或方向键读取坐标',
   );
   const updateProbe = () => {
+    const gamut = gamutPrimaries[gamutIndex];
     if (!point) {
+      const result = metricsFor(gamut)[plane];
+      const label = plane === 'xy' ? 'xy' : 'u′v′';
+      measure(
+        ['所选色域', gamut.name],
+        ['对照色域', comparison.name],
+        [label + ' 面积比', percent(result.ratio)],
+        [label + ' 覆盖率', percent(result.coverage)],
+      );
       probeInfo.replaceChildren(
-        el('strong', {}, '读数'),
+        el('strong', {}, '色度取样'),
         el('span', { class: 'muted' }, '在图中选取要读取的位置'),
       );
       return;
     }
-    const uv = xyToUvPrime(point);
-    const region = classifyChromaticity(locus, point);
-    const gamut = gamutPrimaries[gamutIndex];
+    const reading = probeReading(point, gamut);
+    const coords = plane === 'xy' ? point : reading.uv;
+    const keys = plane === 'xy' ? ['x', 'y'] : ['u′', 'v′'];
+    measure(
+      [
+        (locked ? '已锁定' : reference.name) + ' · ' + keys[0],
+        formatReadout(coords[0]),
+      ],
+      [keys[1], formatReadout(coords[1])],
+      [
+        reading.region === 'outside' ? '非物理刺激' : 'CCT',
+        reading.temperature ? Math.round(reading.temperature.cct) + ' K' : '—',
+      ],
+      [
+        'Duv',
+        reading.temperature
+          ? formatReadout(reading.temperature.duv, 4, true)
+          : '—',
+      ],
+    );
     const rows = [
       `x ${formatReadout(point[0])}  y ${formatReadout(point[1])}`,
-      `u′ ${formatReadout(uv[0])}  v′ ${formatReadout(uv[1])}`,
+      `u′ ${formatReadout(reading.uv[0])}  v′ ${formatReadout(reading.uv[1])}`,
     ];
-    if (region !== 'outside') {
-      if (region === 'boundary') rows.push('接近可见色度边界');
-      const result = cctDuv(point);
-      if (!result) rows.push('CCT 超出计算范围（1000–100000 K）');
-      else {
-        const { cct, duv } = result;
+    if (reading.whiteDistance !== null) {
+      if (reading.region === 'boundary') rows.push('接近可见色度边界');
+      if (reading.temperature) {
+        const { cct, duv } = reading.temperature;
         rows.push(
-          Math.abs(duv) <= 0.05
-            ? `CCT ${Math.round(cct)} K  Duv ${formatReadout(duv, 4, true)}`
-            : 'CCT 未定义（|Duv| > 0.05）',
+          `CCT ${Math.round(cct)} K  Duv ${formatReadout(duv, 4, true)}`,
         );
-      }
-      const gamutRegion = classifyChromaticity(gamut.xy, point);
+      } else
+        rows.push(
+          reading.tooDistant
+            ? 'CCT 未定义（|Duv| > 0.05）'
+            : 'CCT 超出计算范围（1000–100000 K）',
+        );
+      rows.push(`距所选白点 Δu′v′ ${reading.whiteDistance.toFixed(5)}`);
+      const gamutRegion = reading.gamutRegion;
       rows.push(
         gamutRegion === 'boundary'
           ? `接近 ${gamut.name} 色域边界`
@@ -469,85 +572,134 @@ function horseshoe({ host, controls, readout }: FigureContext) {
       );
     } else rows.push('光谱轨迹外：非物理刺激');
     probeInfo.replaceChildren(
-      el('strong', {}, reference.xy ? reference.name : '读数'),
+      el('strong', {}, locked ? '已锁定取样' : reference.name),
       ...rows.map((text) => el('span', {}, text)),
     );
   };
-  const srgbArea = {
-    xy: area(gamutPrimaries[0].xy),
-    uv: area(gamutPrimaries[0].xy.map(xyToUvPrime)),
-  };
   const update = () => {
     const g = gamutPrimaries[gamutIndex];
-    const regions = g.xy.map((p) => classifyChromaticity(locus, p));
+    const regions = g.xy.map(visibleRegion);
     const boundary = regions.filter((r) => r === 'boundary').length;
     const outside = regions.filter((r) => r === 'outside').length;
+    const rows = [...g.xy, g.white, comparison.white].map((p, i) => [
+      ['R', 'G', 'B', '○ W', '□ W'][i],
+      ...[...p, ...xyToUvPrime(p)].map((v) => formatReadout(v)),
+    ]);
     gamutInfo.replaceChildren(
-      el('strong', {}, `${g.name} 基色`),
-      readoutTable(
-        ['', 'x', 'y', 'u′', 'v′'],
-        g.xy.map((p, i) => {
-          const uv = xyToUvPrime(p);
-          return [
-            'RGB'[i],
-            formatReadout(p[0]),
-            formatReadout(p[1]),
-            formatReadout(uv[0]),
-            formatReadout(uv[1]),
-          ];
-        }),
-        7,
-      ),
+      el('strong', {}, `${g.name} 基色与白点`),
+      readoutTable(['', 'x', 'y', 'u′', 'v′'], rows, 7),
       el(
         'span',
-        {},
-        `面积 / sRGB：xy ${((area(g.xy) / srgbArea.xy) * 100).toFixed(0)}%，u′v′ ${((area(g.xy.map(xyToUvPrime)) / srgbArea.uv) * 100).toFixed(0)}%`,
-      ),
-      el(
-        'span',
-        {},
+        { class: 'muted' },
         `基色位置 · 内部 ${3 - boundary - outside} · 近边界 ${boundary} · 外部 ${outside}`,
+      ),
+    );
+    const { xy, uv } = metricsFor(g);
+    metrics.replaceChildren(
+      readoutTable(
+        ['平面比较', 'xy', 'u′v′'],
+        [
+          ['面积比', percent(xy.ratio), percent(uv.ratio)],
+          ['覆盖率', percent(xy.coverage), percent(uv.coverage)],
+        ],
+        9,
+      ),
+      el(
+        'p',
+        { class: 'step-note' },
+        '面积比用所选三角形面积，覆盖率用交集面积，两者均除以对照面积。包含虚基色，未计亮度。',
       ),
     );
     updateProbe();
     plot.redraw();
   };
-  const stopProbe = probe(plot.canvas, (p) => {
-    if (reference.xy) return;
-    if (!p) point = null;
-    else {
-      // Use the current settings, not the last painted frame, so a probe
-      // right after a view change maps through the new axes.
+  const stopProbe = probe(
+    plot.canvas,
+    (p) => {
+      if (reference.xy || locked) return;
+      if (!p) point = null;
+      else {
+        // Use the current settings, not the last painted frame, so a probe
+        // right after a view change maps through the new axes.
+        const f = frameFor(plot.canvas.clientWidth, plot.canvas.clientHeight);
+        if (
+          p.x < f.left ||
+          p.x > f.left + f.width ||
+          p.y < f.top ||
+          p.y > f.top + f.height
+        )
+          point = null;
+        else point = fromPlane(plane)([f.ix(p.x), f.iy(p.y)]);
+      }
+      updateProbe();
+      plot.redraw();
+    },
+    () => {
+      if (!point) return null;
       const f = frameFor(plot.canvas.clientWidth, plot.canvas.clientHeight);
-      if (
-        p.x < f.left ||
-        p.x > f.left + f.width ||
-        p.y < f.top ||
-        p.y > f.top + f.height
-      )
-        point = null;
-      else point = fromPlane(plane)([f.ix(p.x), f.iy(p.y)]);
-    }
-    updateProbe();
-    plot.redraw();
-  });
+      const [x, y] = toPlane(plane)(point);
+      return { x: f.sx(x), y: f.sy(y) };
+    },
+    () => {
+      if (reference.xy || !point) return;
+      locked = !locked;
+      hint.hidden = locked;
+      lockedHint.hidden = !locked;
+      updateProbe();
+    },
+  );
   const cycle = playback({
     id: 'gamut-cycle',
     label: '色域',
     min: 0,
-    max: gamuts.length - 0.001,
-    step: 0.001,
+    max: gamuts.length - 1,
+    step: 1,
     value: 0,
     speed: 0.4,
-    format: (v) => gamuts[Math.floor(v)].name,
-    onChange: (v) => {
-      const next = Math.floor(v);
+    format: (v) => gamuts[v].name,
+    onChange: (next) => {
       if (next !== gamutIndex) {
         gamutIndex = next;
         update();
       }
     },
   });
+  // Keep the entered xy in the original plane. Switching to u′v′ changes
+  // only the drawing, without rounding the input or moving the stimulus.
+  const coordinates = D65_XY.map((value) =>
+    el('input', {
+      type: 'number',
+      min: 0,
+      max: 1,
+      step: 'any',
+      required: true,
+      value,
+      inputmode: 'decimal',
+    }),
+  );
+  const entry = el(
+    'form',
+    { class: 'xy-entry', hidden: true },
+    el('label', {}, 'x', coordinates[0]),
+    el('label', {}, 'y', coordinates[1]),
+    el('button', { type: 'submit', class: 'button' }, '定位'),
+  );
+  entry.addEventListener('submit', (event) => {
+    event.preventDefault();
+    reference.xy = [coordinates[0].valueAsNumber, coordinates[1].valueAsNumber];
+    point = reference.xy;
+    updateProbe();
+    plot.redraw();
+  });
+  const hint = stepNote(
+    '指向或用方向键取样，点击或回车锁定',
+    '自由取点时轻点色度图',
+  );
+  const lockedHint = el(
+    'span',
+    { class: 'step-note', hidden: true },
+    '取样已锁定，点击图表或回车解锁',
+  );
   controls.append(
     step('', cycle.element),
     step(
@@ -561,6 +713,7 @@ function horseshoe({ host, controls, readout }: FigureContext) {
         plane,
         (v) => {
           plane = v;
+          updateProbe();
           plot.redraw();
         },
       ),
@@ -592,11 +745,17 @@ function horseshoe({ host, controls, readout }: FigureContext) {
       '',
       select('读数位置', references, reference.id, (id) => {
         reference = references.find((r) => r.id === id)!;
+        locked = false;
+        lockedHint.hidden = true;
+        entry.hidden = id !== 'manual';
+        hint.hidden = id !== 'free';
         point = reference.xy;
         updateProbe();
         plot.redraw();
       }),
-      stepNote('自由取点时可指向画布或用方向键微调', '自由取点时轻点色度图'),
+      entry,
+      hint,
+      lockedHint,
     ),
   );
   update();
@@ -618,13 +777,6 @@ function ellipsePoints([x, y, a, b, theta]: number[], steps = 48): XY[] {
     ];
   });
 }
-const area = (points: XY[]) =>
-  Math.abs(
-    points.reduce((sum, p, i) => {
-      const q = points[(i + 1) % points.length];
-      return sum + p[0] * q[1] - q[0] * p[1];
-    }, 0) / 2,
-  );
 /** Major/minor axis ratio of a closed, evenly sampled outline (from its covariance). */
 function axisRatio(points: XY[]) {
   const n = points.length - 1;
@@ -643,7 +795,7 @@ function axisRatio(points: XY[]) {
     spread = Math.hypot((a - c) / 2, b);
   return Math.sqrt((mean + spread) / (mean - spread));
 }
-function macAdam({ host, controls, readout }: FigureContext) {
+function macAdam({ host, controls, readout, measure }: FigureContext) {
   let t = 0;
   const ellipses = gamutData.macadam.ellipses.map((e) => {
     const xy = ellipsePoints(e, 240);
@@ -677,6 +829,12 @@ function macAdam({ host, controls, readout }: FigureContext) {
     ];
   };
   const [xyAxis, uvAxis] = [axisStats('axisXy'), axisStats('axisUv')];
+  measure(
+    ['xy 面积最大 / 最小', ratio('areaXy').toFixed(0) + '×'],
+    ['u′v′ 面积最大 / 最小', ratio('areaUv').toFixed(0) + '×'],
+    ['xy 轴比中位数', xyAxis[1].toFixed(2)],
+    ['u′v′ 轴比中位数', uvAxis[1].toFixed(2)],
+  );
   readout.append(
     el(
       'div',
@@ -803,7 +961,7 @@ function hueLine(space: string, rgb: readonly number[], steps = 40) {
   }
   return xyz;
 }
-function hueLines({ host, controls, readout }: FigureContext) {
+function hueLines({ host, controls, readout, measure }: FigureContext) {
   let focus = 'blue';
   const clipping = el('span', { class: 'muted' });
   const lines = primariesRgb.map((p) => ({
@@ -823,7 +981,7 @@ function hueLines({ host, controls, readout }: FigureContext) {
         undefined,
         true,
       );
-      drawFill(ctx, f, locus, (p) => p, 'hue', 0.32);
+      drawFill(ctx, f, visibleBoundary, (p) => p, 'hue', 0.32);
       axes(ctx, f, {
         xTicks: ticks(0.1, 0.72, 0.1),
         yTicks: ticks(f.y[0], f.y[1], 0.1),
@@ -884,6 +1042,12 @@ function hueLines({ host, controls, readout }: FigureContext) {
       });
       clipping.textContent = `${displayName} 裁剪色块 · ${counts.join('，')}`;
       plot.canvas.dataset.focus = focus;
+      const selected = lines.find((line) => line.id === focus)!;
+      measure(
+        ['色带', selected.name],
+        ['Lab 线 → Oklab h', signed(drift(selected.lab, 'oklab', 0.02))],
+        ['Oklab 线 → Lab h', signed(drift(selected.oklab, 'lab-d65', 5))],
+      );
     },
     'CIELAB 与 Oklab 的等色相线',
   );
@@ -950,22 +1114,27 @@ function hueLines({ host, controls, readout }: FigureContext) {
 const figures: FigureDef[] = [
   {
     id: 'cie1931',
-    conditions: 'CIE 1931 2° · u′v′ / xy · 原生白点，无适配',
+    conditions: 'CIE 1931 2° · xy 与 CIE 1976 u′v′ · 原生白点，无适配',
     reading:
-      '弧边是单色光的光谱轨迹，闭合两端的直边是紫线，表示两端光的混合。三角形连接所选基色。黑白双线为普朗克轨迹，蓝色虚线为日光轨迹，短线为等色温线。',
+      '白色实线和圆点标出所选色域与白点，金色虚线和方框标出对照。光谱轨迹与紫线围成可见色度范围。',
     grade: 'reference',
     highlight:
       '在「读数位置」切换 D65 与 6504 K 黑体，观察相近色温下的色度差异。两者的相关色温都约为 6504 K，D65 的 Duv 约为 +0.0032，黑体位于普朗克轨迹上。色域三角形描述基色的色度边界，显示亮度和传递函数需另行指定。',
     provenance: {
       method: '独立数值对照',
       verification:
-        '与 Colour Science 0.4.4 的 Ohno 2013 算法比较 7 个色度点，CCT 和 Duv 的绝对容差分别为 0.1 K 和 10⁻⁶。另用黑体光谱核对 9 条等色温线的两端（Duv = ±0.02），反算温度容差 0.001 K。',
-      data: 'CIE 1931 2° 与 CIE 1964 10° 标准观察者（Colour Science 0.4.4）；色域基色取自各空间的 RGB→XYZ 矩阵',
+        '与 Colour Science 0.4.4 的 Ohno 2013 算法比较 7 个色度点，CCT 和 Duv 的绝对容差分别为 0.1 K 和 10⁻⁶。另用黑体光谱核对 9 条等色温线的两端（Duv = ±0.02），反算温度容差 0.001 K。另用 SciPy 半空间求交核对 81 对色域在 xy 和 u′v′ 的面积比与覆盖率，绝对容差 10⁻⁹。',
+      data: 'CIE 1931 2° 采用 CIE 2019 原表（CC BY-SA 4.0），CIE 1964 10° 来自 Colour Science 0.4.4。基色取自各空间原生 RGB→XYZ 矩阵。',
       domain:
-        '2° 与 10° 光谱轨迹均采用 360–830 nm、1 nm 网格。普朗克轨迹按 2° 观察者积分，CCT 与 Duv 取 CIE 1960 uv 最近点。D65 参考点取 xy (0.3127, 0.3290)。xy 距边界约 0.00071 以内按三位小数基色的舍入量标为近边界。',
+        '2° 与 10° 光谱轨迹均采用 360–830 nm、1 nm 网格。普朗克轨迹按 2° 观察者积分，CCT 与 Duv 取 CIE 1960 uv 最近点。D65 参考点取 xy (0.3127, 0.3290)。填色和物理刺激判断使用 2° 轨迹的凸包。xy 距边界约 0.00071 以内按三位小数基色的舍入量标为近边界，XYZ 为负时仍按域外处理。面积用各平面的原生基色三角形逐边求交，保留光谱轨迹外的顶点。视野缩放不改变面积或分母。',
       approximation: `底色在 ${displayName} 中裁剪负线性通道、将最大通道归一为 1，再混入暗底。10° 轨迹供叠加对照，基色与 CCT 使用 2°。`,
-      reference: 'CIE 15:2018；Ohno, LEUKOS 10(1), 2014',
+      reference:
+        'CIE 15:2018，Ohno, LEUKOS 10(1), 2014。ProPhoto RGB 采用 CSS Color 4 的六位小数基色。',
       links: [
+        {
+          label: 'W3C · ProPhoto RGB 基色',
+          href: 'https://www.w3.org/TR/css-color-4/#predefined-prophoto-rgb',
+        },
         {
           label: 'CIE 1931 2° · 1 nm 原始数据',
           href: 'https://cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer',

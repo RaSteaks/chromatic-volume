@@ -43,7 +43,7 @@ export const whiteAdaptation: FigureDef = {
       },
     ],
   },
-  mount({ host, controls, readout }) {
+  mount({ host, controls, readout, measure }) {
     const examples = [
       { id: 'grey', name: '18% 中性灰', linear: [0.18, 0.18, 0.18] },
       { id: 'white', name: '参考白', linear: [1, 1, 1] },
@@ -125,6 +125,12 @@ export const whiteAdaptation: FigureDef = {
     const update = () => {
       const xyzLabels = ['X', 'Y', 'Z'],
         labLabels = ['L*', 'a*', 'b*'];
+      measure(
+        ['输入', sample.name],
+        ['D50 直接 · L*', sample.values[0].lab[0].toFixed(3)],
+        ['Bradford · L*', sample.values[1].lab[0].toFixed(3)],
+        ['ΔE₀₀', sample.difference.toFixed(3)],
+      );
       const clipped = sample.patches.filter((p) => !inDisplay(p.rgb));
       info.replaceChildren(
         el('strong', {}, sample.name),

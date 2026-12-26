@@ -1,0 +1,707 @@
+/* The chart and its compact readings use the same neutral surround.
+   Switching views only changes layout, never the experiment or canvas gamut. */
+.presentation-mode {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: var(--touch-size, 34px);
+  padding: 0 10px;
+  font-size: var(--text-small);
+  color: var(--text);
+  background: transparent;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.presentation-mode:hover {
+  background: var(--raised);
+}
+.presentation-mode[aria-pressed='true'] {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+.figure-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.button.presentation-options,
+.reading-strip {
+  display: none;
+}
+.reading-strip {
+  margin: 0 var(--gutter);
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: stretch;
+  border-block: 1px solid var(--border);
+  padding: 12px 0;
+  background: var(--canvas);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.reading-strip > div {
+  min-width: 0;
+  padding-inline: clamp(10px, 1.6vw, 28px);
+  border-left: 1px solid var(--border);
+}
+.reading-strip > div:first-child {
+  padding-left: 0;
+  border: 0;
+}
+.reading-strip > div:last-child {
+  padding-right: 0;
+}
+.reading-strip dt {
+  color: var(--muted);
+  font-size: var(--text-small);
+  line-height: 1.5;
+}
+.reading-strip dd {
+  margin: 3px 0 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 500 clamp(17px, 1.45vw, 28px)/1.25 var(--font-mono);
+  letter-spacing: -0.025em;
+}
+.reading-strip span,
+.reading-strip dt {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.reading-strip i {
+  width: 1em;
+  height: 1em;
+  flex: none;
+  border: 1px solid #ffffff50;
+  border-radius: 3px;
+}
+.reading-strip > :first-child dd {
+  color: var(--accent);
+}
+[data-presenting] .lab {
+  --rail: 0px;
+  --gutter: clamp(20px, 3vw, 60px);
+}
+[data-presenting] .sidebar-button,
+[data-presenting] .target-sidebar,
+[data-presenting='focus']
+  :is(
+    .inspector,
+    .volume-tools,
+    .volume-section,
+    .figure-reading,
+    .lut-trigger
+  ),
+[data-presenting='focus']
+  .figure-controls:has(.playback)
+  > .figure-step:not(:has(.playback)):not(.present-control) {
+  display: none;
+}
+[data-presenting] .button.presentation-options {
+  display: inline-flex;
+  color: var(--accent);
+}
+[data-presenting] .stage-nav .figure-picker {
+  position: relative;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 12px;
+  border-left: 1px solid var(--border);
+  font-size: var(--text-small);
+  color: var(--text);
+}
+[data-presenting] .figure-picker select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+[data-presenting] .figure-picker:has(:focus-visible) {
+  outline: 2px solid var(--accent);
+}
+[data-presenting] .figure-picker svg {
+  width: 14px;
+  height: 14px;
+}
+[data-presenting] .figure-heading {
+  padding-block: 18px 16px;
+  gap: 6px;
+}
+[data-presenting] .figure-heading h1 {
+  font-size: clamp(26px, 2.2vw, 44px);
+}
+[data-presenting] .figure-conditions {
+  font-size: clamp(14px, 1.1vw, 20px);
+}
+[data-presenting] .reading-strip:not(:empty) {
+  display: grid;
+}
+[data-presenting] .reading-strip dt {
+  font-size: clamp(14px, 1.1vw, 20px);
+}
+[data-presenting] .figure-workspace {
+  grid-template-columns: minmax(0, 1fr);
+}
+[data-presenting] .figure-controls {
+  padding-inline: var(--gutter);
+}
+[data-presenting] .figure-controls .field {
+  max-width: 600px;
+}
+[data-presenting] .volume-heading strong,
+[data-presenting] .spectrum-legend {
+  font-size: clamp(15px, 1.25vw, 22px);
+}
+[data-presenting] .volume-caption,
+[data-presenting] .canvas-caption {
+  font-size: clamp(13px, 1vw, 18px);
+}
+@media (min-width: 1201px) {
+  [data-presenting='adjust'] .figure-workspace {
+    grid-template-columns: minmax(0, 1fr) var(--panel);
+  }
+}
+@media (min-width: 961px) and (max-width: 1200px) {
+  [data-presenting='focus'] .lab {
+    height: max(600px, 100dvh);
+  }
+  [data-presenting='focus'] .figure-stage {
+    overflow-y: auto;
+  }
+  [data-presenting='focus'] .figure-host {
+    min-height: 300px;
+  }
+  [data-presenting='focus'] .volume-pair {
+    min-height: 320px;
+  }
+  [data-presenting='focus'] .volume-panel canvas {
+    height: 0;
+    flex: 1;
+  }
+}
+@media (max-width: 1200px) {
+  .reading-strip:not(:empty) {
+    display: grid;
+  }
+}
+@media (max-width: 960px) {
+  [data-presenting] .instrument-name {
+    display: none;
+  }
+  .reading-strip dd {
+    font-size: 16px;
+  }
+  .reading-strip {
+    padding-block: 10px;
+  }
+}
+@media (max-width: 740px) {
+  .reading-strip,
+  [data-presenting] .reading-strip {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-block: 9px;
+    row-gap: 8px;
+  }
+  .reading-strip > div:nth-child(odd) {
+    border: 0;
+    padding-left: 0;
+  }
+  .reading-strip dt,
+  [data-presenting] .reading-strip dt {
+    font-size: 12px;
+  }
+  .reading-strip dd {
+    font-size: 15px;
+    margin-top: 1px;
+  }
+  .reading-strip dd:has(span[data-long]) {
+    font-size: 13px;
+  }
+  .reading-strip > div:nth-child(even) {
+    padding-right: 0;
+  }
+  .instrument-name {
+    display: none;
+  }
+}
+@media (max-width: 640px), (max-width: 960px) and (max-height: 520px) {
+  [data-presenting] .lab {
+    --gutter: clamp(16px, 4.5vw, 24px);
+  }
+  .presentation-mode {
+    padding: 0 6px;
+    font-size: 14px;
+  }
+  .presentation-mode svg {
+    display: none;
+  }
+  [data-presenting] .stage-nav .figure-picker {
+    border: 0;
+    padding-inline: 8px 2px;
+  }
+  .stage-nav .figure-picker {
+    margin-left: 2px;
+    padding-left: 8px;
+  }
+  .stage-nav .topic-trigger {
+    margin-left: 2px;
+  }
+  .stage-nav .display-trigger {
+    margin-left: 0;
+  }
+  .figure-title-row {
+    gap: 4px 8px;
+  }
+  [data-presenting] .figure-heading h1 {
+    font-size: 23px;
+  }
+  [data-presenting] .figure-conditions {
+    font-size: 13px;
+  }
+  .figure-stage:has(> .reading-strip) .figure-reading {
+    font-size: 13px;
+    line-height: 1.6;
+  }
+  [data-presenting] .volume-heading strong {
+    font-size: 14px;
+  }
+  .button.presentation-options {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 420px) {
+  .presentation-mode {
+    width: 44px;
+    padding: 0;
+  }
+  .presentation-mode svg {
+    display: block;
+  }
+  .presentation-mode span {
+    display: none;
+  }
+  .stage-nav .stage-tab {
+    padding-inline: 2px;
+  }
+}
+@media (max-width: 360px) {
+  .stage-nav .topic-trigger svg:last-child,
+  .figure-picker svg {
+    display: none;
+  }
+  .stage-nav .figure-picker {
+    gap: 0;
+  }
+  .stage-nav .stage-tab {
+    font-size: 14px;
+  }
+}
+
+.chart-download,
+.csv-recovery {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.chart-download {
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-small);
+}
+.chart-download > span {
+  flex: 1 1 230px;
+  line-height: 1.55;
+  color: var(--muted);
+}
+.csv-notice {
+  color: var(--accent);
+  font-size: var(--text-small);
+}
+.csv-notice:empty {
+  display: none;
+}
+.csv-dialog {
+  padding: 18px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  width: min(860px, 100% - 24px);
+  max-height: 90dvh;
+}
+.csv-dialog::backdrop {
+  background: #0009;
+}
+.csv-dialog textarea {
+  display: block;
+  width: 100%;
+  height: min(55dvh, 500px);
+  resize: vertical;
+  padding: 12px;
+  margin-block: 12px;
+  font: var(--text-small)/1.7 var(--font-mono);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+.csv-dialog p:not(:empty) {
+  margin-bottom: 10px;
+  color: var(--accent);
+}
+
+/* Chromaticity uses equal axes. Place the readout beside the square so a
+   landscape screen gives the locus more vertical space, without stretching it. */
+@media (min-width: 961px) {
+  [data-presenting='focus'] .figure-stage:has(> [data-figure='cie1931']) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(264px, 26%);
+    grid-template-rows: auto minmax(330px, 1fr) auto;
+  }
+  [data-presenting='focus']
+    .figure-stage:has(> [data-figure='cie1931'])
+    > :is(.figure-heading, .figure-controls) {
+    grid-column: 1/-1;
+  }
+  [data-presenting='focus']
+    .figure-stage:has(> [data-figure='cie1931'])
+    .reading-strip {
+    grid-column: 2;
+    grid-row: 2;
+    grid-auto-flow: row;
+    grid-template-rows: repeat(4, 1fr);
+    align-items: center;
+    margin: 0 var(--gutter) 0 0;
+    padding: 0 0 0 var(--gutter);
+    border: 0;
+    border-left: 1px solid var(--border);
+    align-self: center;
+    height: min(100%, 570px);
+  }
+  [data-presenting='focus']
+    .figure-stage:has(> [data-figure='cie1931'])
+    .reading-strip
+    > div {
+    padding: 0;
+    border: 0;
+  }
+  [data-presenting='focus']
+    .figure-stage:has(> [data-figure='cie1931'])
+    .reading-strip
+    dd {
+    font-size: clamp(22px, 2.1vw, 40px);
+  }
+  [data-presenting='focus']
+    .figure-stage:has(> [data-figure='cie1931'])
+    .reading-strip
+    [data-long] {
+    font-family: var(--font-body);
+    font-size: clamp(16px, 1.5vw, 26px);
+  }
+  [data-presenting='focus'] .figure-host[data-figure='cie1931'] {
+    grid-column: 1;
+    grid-row: 2;
+    min-height: 0;
+  }
+}
+
+.white-comparison {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.white-zoom {
+  position: relative;
+  height: clamp(185px, 25vh, 250px);
+  margin-block: 8px;
+}
+.white-zoom canvas {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  border-radius: 5px;
+}
+.white-vector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: var(--text-ui);
+  line-height: 1.5;
+  color: var(--muted);
+}
+.white-vector > span:first-child {
+  color: var(--warning);
+}
+.white-vector > span:nth-child(2) {
+  color: var(--accent);
+}
+.white-detail[data-near] {
+  order: -1;
+}
+.white-comparison:has(.white-detail[data-near]) .white-overview {
+  order: 1;
+}
+@media (min-width: 961px) {
+  [data-presenting='focus'] .figure-workspace:has(.white-detail) {
+    grid-template-columns: minmax(0, 1fr) clamp(316px, 28%, 480px);
+  }
+  [data-presenting='focus'] .figure-workspace .inspector:has(.white-detail) {
+    display: block;
+    grid-column: 2;
+    grid-row: 1;
+  }
+  [data-presenting='focus'] .inspector:has(.white-detail) .inspector-content {
+    display: block;
+  }
+  [data-presenting='focus']
+    .inspector:has(.white-detail)
+    :is(
+      .temperature-reading,
+      .instrument-insight,
+      .source-details,
+      .inspector-title
+    ) {
+    display: none;
+  }
+  [data-presenting='focus'] .instrument-readings .white-comparison {
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  [data-presenting='focus'] .white-detail {
+    order: -1;
+  }
+  [data-presenting='focus'] .white-overview {
+    order: 1;
+  }
+  [data-presenting='focus']
+    .white-comparison
+    :is(
+      .scope-title,
+      .white-vector,
+      .readout-grid,
+      .step-note,
+      .scope-title span
+    ) {
+    font-size: clamp(13px, 1vw, 18px);
+  }
+}
+@media (max-width: 960px) {
+  [data-presenting='focus'] .inspector:has(.white-detail) {
+    display: block;
+  }
+  [data-presenting='focus']
+    .inspector:has(.white-detail)
+    :is(
+      .temperature-reading,
+      .instrument-insight,
+      .source-details,
+      .inspector-title
+    ) {
+    display: none;
+  }
+}
+
+.curve-legend {
+  display: none;
+}
+.curve-chip[data-symbol],
+.curve-table i[data-symbol] {
+  display: inline-grid;
+  place-items: center;
+  width: 13px;
+  height: 1.2em;
+  background: none;
+  font: normal 14px/1 var(--font-body);
+}
+[data-symbol]::before {
+  content: attr(data-symbol);
+}
+.curve-table .focused {
+  background: var(--accent-wash);
+  outline: 3px solid var(--accent-wash);
+}
+.curve-difference .readout-grid {
+  font-size: var(--text-label);
+}
+.figure-controls:has(.curve-toggles) {
+  padding-block: 10px;
+  gap: 8px 16px;
+}
+.figure-controls:has(.curve-toggles) .playback {
+  min-width: min(240px, 100%);
+}
+.figure-controls:has(.curve-toggles) .button {
+  padding-inline: 8px;
+}
+.figure-controls .button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--accent-wash);
+}
+.present-control .figure-select select {
+  max-width: 148px;
+}
+[data-presenting='focus'] .curve-legend:not(:empty) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  padding: 6px var(--gutter) 0;
+}
+.legend-key {
+  font-size: clamp(13px, 1.15vw, 20px);
+  min-height: var(--touch-size, 32px);
+  color: var(--curve);
+  background: transparent;
+  border-radius: 4px;
+  padding-inline: 8px;
+}
+.legend-key[aria-pressed='true'],
+.legend-key:hover {
+  background: var(--raised);
+  outline: 1px solid currentColor;
+}
+@media (max-width: 740px) {
+  .present-control {
+    column-gap: 12px;
+  }
+  .present-control .figure-select select {
+    max-width: min(42vw, 142px);
+  }
+  .figure-controls:has(.curve-toggles) .playback {
+    min-width: 100%;
+  }
+  .figure-controls:has(.curve-toggles) .figure-step:has(.playback) {
+    gap: 3px 12px;
+  }
+}
+
+.plate-dialog {
+  width: min(1080px, 100% - 32px);
+  max-height: 94dvh;
+  overscroll-behavior: contain;
+  background: var(--surface);
+  color: var(--text);
+  padding: 0 clamp(12px, 2vw, 26px) 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: var(--text-small);
+}
+.plate-dialog::backdrop {
+  background: #000b;
+}
+.plate-dialog .download-title {
+  background: var(--surface);
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 0;
+}
+.plate-dialog h2 {
+  font-size: 19px;
+}
+.plate-options,
+.plate-result,
+.plate-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.plate-options {
+  margin: 4px 0 12px;
+  gap: 8px 12px;
+}
+.plate-options label:last-of-type {
+  margin-right: auto;
+}
+.plate-options label,
+.plate-caption,
+.plate-note,
+.plate-result {
+  color: var(--muted);
+}
+.plate-dialog img {
+  display: block;
+  width: 100%;
+  max-height: 58dvh;
+  object-fit: contain;
+  background: var(--background);
+}
+.plate-caption {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 12px;
+  align-items: center;
+  margin-block: 12px;
+}
+.plate-caption textarea {
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--text);
+  min-width: 0;
+  resize: vertical;
+  font: var(--text-small)/1.6 var(--font-body);
+  padding: 5px 10px;
+  background: var(--canvas);
+}
+.plate-note {
+  line-height: 1.6;
+  font-size: var(--text-ui);
+}
+.plate-result {
+  margin-top: 12px;
+  min-height: 38px;
+  justify-content: space-between;
+  color: var(--accent);
+}
+@media (max-width: 640px) {
+  .plate-dialog {
+    width: calc(100% - 16px);
+    max-width: none;
+  }
+  .plate-options .button {
+    padding-inline: 6px;
+    flex-grow: 1;
+    font-size: 13px;
+  }
+  .plate-options .button svg {
+    display: none;
+  }
+  .plate-caption {
+    display: block;
+  }
+  .plate-caption textarea {
+    margin-top: 6px;
+    width: 100%;
+    font-size: 16px;
+    min-height: 80px;
+  }
+}
+
+/* A touch user can scroll down to adjust the controls without losing
+   the probe values. Keep the fixation cross unobstructed during adaptation. */
+@media (max-width: 640px) and (min-height: 540px) {
+  .stage-nav {
+    z-index: 4;
+  }
+  .figure-stage:not(:has([data-figure='chromatic-adaptation']))
+    .reading-strip:not(:empty) {
+    position: sticky;
+    top: calc(56px + env(safe-area-inset-top));
+    z-index: 2;
+    box-shadow:
+      calc(-1 * var(--gutter)) 0 var(--canvas),
+      var(--gutter) 0 var(--canvas);
+  }
+  .figure-stage :is(select, button, input, canvas) {
+    scroll-margin-top: 116px;
+  }
+}

@@ -1,3 +1,4 @@
+import { cssColor } from './display';
 import { el } from './dom';
 import { defaultState } from './model';
 import {
@@ -18,6 +19,7 @@ export function mountPreviewPage(root: HTMLElement) {
   state.zoom = 0.82;
   const target = getTarget('oklab')!;
   const samples = createSourceSamples(state.density, state.source);
+  const coordinates = samples.map((point) => convertColor(point, target));
   const source: VolumeData = {
     guides: plotGuides(getTarget(state.source)!, state.equalAxes),
     positions: samples.map(sourcePosition),
@@ -27,8 +29,8 @@ export function mountPreviewPage(root: HTMLElement) {
   };
   const destination: VolumeData = {
     guides: plotGuides(target, state.equalAxes),
-    positions: samples.map((point) =>
-      targetPosition(convertColor(point, target), target, state.equalAxes),
+    positions: coordinates.map((point) =>
+      targetPosition(point, target, state.equalAxes),
     ),
     colors: samples,
     axes: target.axes,
@@ -45,9 +47,40 @@ export function mountPreviewPage(root: HTMLElement) {
       el(
         'section',
         { class: 'preview-volume' },
-        el('h2', {}, index === 0 ? '源 · sRGB' : '目标 · Oklab'),
+        el(
+          'h2',
+          {},
+          index === 0 ? 'sRGB' : 'Oklab',
+          el('span', {}, index === 0 ? '编码 RGB' : '感知空间'),
+        ),
         canvas,
         el('p', {}, index === 0 ? 'R / G / B' : 'L / a / b'),
+      ),
+    ),
+  );
+  const n = state.density;
+  const red = (n - 1) * n ** 2;
+  const green = (n - 1) * n;
+  const blue = n - 1;
+  // Read the actual three lattice vertices cited in the workbench. The
+  // legend is independent of viewing angle and the 8-bit display colours.
+  const lightness = el(
+    'div',
+    { class: 'preview-lightness' },
+    el('span', {}, 'Oklab 明度 L'),
+    ...(
+      [
+        ['黄', red + green],
+        ['红', red],
+        ['蓝', blue],
+      ] as const
+    ).map(([name, i]) =>
+      el(
+        'span',
+        {},
+        el('i', { style: `background:${cssColor(samples[i])}` }),
+        name,
+        el('code', {}, coordinates[i][0].toFixed(4)),
       ),
     ),
   );
@@ -69,15 +102,21 @@ export function mountPreviewPage(root: HTMLElement) {
       el(
         'div',
         { class: 'preview-title' },
-        el('h1', {}, 'Chromatic Volume'),
-        el('p', {}, 'sRGB 色域在 Oklab 中的映射'),
+        el(
+          'h1',
+          {},
+          el('img', {
+            src: '/volume-mark.svg',
+            width: 32,
+            height: 32,
+            alt: '',
+          }),
+          'Chromatic Volume',
+        ),
+        el('p', {}, `${samples.length} 个采样点 · D65 · 等单位轴比例`),
       ),
       stage,
-      el(
-        'p',
-        { class: 'preview-meta' },
-        `${samples.length} 个采样点 · D65 · 等单位轴比例`,
-      ),
+      el('div', { class: 'preview-meta' }, lightness),
     ),
     status,
   );

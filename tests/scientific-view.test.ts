@@ -20,6 +20,30 @@ import {
 import { applyLut, parseCube, type CubeLut } from '../src/lut';
 import { decodeState, encodeState, stateUrl } from '../src/state';
 import { sectionLines } from '../src/volume-section';
+import { D65 } from '../src/science/linear';
+import { sampleColorimetry } from '../src/sample-analysis';
+
+test('chromaticity omits black and nonphysical inputs but keeps bright colours before screen clipping', () => {
+  const white = sampleColorimetry(
+    [0.950455927, 1, 1.089057751],
+    [1.4256838905, 1.5, 1.6335866265],
+  );
+  expect(white.output?.status).toBe('defined');
+  expect(white.output?.xyz[1]).toBeGreaterThan(1);
+  expect(white.deltaUv).toBeCloseTo(0, 9);
+  for (const [xyz, status] of [
+    [[0, 0, 0], 'black'],
+    [[1e-14, 0, -1e-14], 'black'],
+    [[1e-11, -1e-11, 0], 'outside'],
+    [[0.4, 0.01, 0.59], 'outside'],
+    [[Number.NaN, 0.2, 0.3], 'invalid'],
+  ] as [Vec3, string][]) {
+    const reading = sampleColorimetry(xyz, D65);
+    expect(reading.input).toMatchObject({ xyz, status, xy: null, uv: null });
+    expect(reading.deltaUv).toBeNull();
+  }
+  expect(sampleColorimetry([0.3, 0.4, 0.2], undefined).output).toBeNull();
+});
 
 test('v1 Y′CbCr links retain the original signal convention on both sides and when reshared', () => {
   const old: Record<string, unknown> = {

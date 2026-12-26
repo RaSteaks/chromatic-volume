@@ -49,16 +49,18 @@ export const canvasSettings: CanvasRenderingContext2DSettings = {
   colorSpace: displayGamut === 'p3' ? 'display-p3' : 'srgb',
 };
 // sRGB and Display P3 share the D65 white point and the sRGB transfer function,
-// so only the primaries differ. Linear sRGB ↔ linear Display P3 (IEC 61966-2-1, SMPTE EG 432-1).
+// so only the primaries differ. Use the full precision of the matrices
+// derived from the published xy primaries and (0.3127, 0.3290) white.
+// Rounding them to ten decimals moves P3 half codes across a quantization tie.
 const TO_P3 = [
-  [0.8224619687, 0.1775380313, 0],
-  [0.0331941989, 0.9668058011, 0],
-  [0.0170826307, 0.0723974407, 0.9105199286],
+  [0.8224619687143623, 0.17753803128563775, 0],
+  [0.03319419885096162, 0.9668058011490384, 0],
+  [0.017082630721120033, 0.07239744066396347, 0.9105199286149165],
 ];
 const FROM_P3 = [
-  [1.2249401763, -0.2249401763, 0],
-  [-0.0420569547, 1.0420569547, 0],
-  [-0.0196375546, -0.0786360456, 1.0982736001],
+  [1.2249401762805598, -0.22494017628055996, 0],
+  [-0.04205695470968816, 1.042056954709688, 0],
+  [-0.019637554590334432, -0.07863604555063189, 1.0982736001409663],
 ];
 const apply = (m: number[][], v: number[]) =>
   m.map((row) => row[0] * v[0] + row[1] * v[1] + row[2] * v[2]);
@@ -106,7 +108,14 @@ export function clipToDisplay(srgb: Vec3, gamut = displayGamut): Vec3 {
 }
 /** 8-bit display channels: what is actually drawn, and a compact cache key. */
 export function displayChannels(srgb: Vec3, gamut = displayGamut) {
-  return toDisplay(srgb, gamut).map((v) => Math.round(clamp(v) * 255));
+  return toDisplay(srgb, gamut).map((v) => {
+    // Inverse transforms can land a few ULPs either side of e.g. 127.5.
+    // Resolve numerical ties upward in code units, only at the final 8-bit
+    // boundary. Extended RGB, colour differences and gamut tests stay raw.
+    const code = clamp(v) * 255;
+    const lower = Math.floor(code);
+    return code - lower >= 0.5 - 1e-9 ? lower + 1 : lower;
+  });
 }
 /**
  * CSS colour for 8-bit display channels, optionally translucent. Alpha is part

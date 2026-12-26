@@ -35,8 +35,16 @@ ZCAM 采用 D65 相对 XYZ。源白与适配目标白的色度相同、两步适
 
 ## 双点、切片和数据导出
 
+正交投影时，选中点可能被更靠前的样本遮挡。三维图按深度绘制点阵，再按选中点的原始投影位置叠加无光照点色和编号引线。虚线引线表示原点色被遮挡，方框表示 A，圆环表示 B。共用缩放使一个绘图单位短于标注色样的宽度时，引线末端改用当前画布的 8-bit RGB 数字。点击圆心或编号按标记拾取，普通点按从前到后的顺序拾取。重合时 B 居上，可通过各自的编号色样选择。独立输入/输出色样用于核对实际颜色，尤其是选择「保留输入色」或启用球面着色时。
+
+- 参考网格经过当前绘图模型的原点。笛卡尔图按标尺的四分之一划分，极坐标图采用同心圆，六棱锥图采用六边形。虚线将选中点沿竖轴投到基准面，代表几何位置。网格不表示物理色域边界。没有定义坐标的映射过渡帧不绘制网格或投影。
+- 「CIE XYZ · D65」跟踪当前所选点。固定 A 后，这个点为 B。输入取源空间转得的相对 XYZ，输出取目标解码或当前强度混合后、显示裁剪前的颜色。xy 按三刺激值之和归一，u′v′ 使用 CIE 1976 坐标。Δu′v′ 为输入与输出色度的欧氏距离，不含亮度。[CIE 1976 色度图定义](https://cie.co.at/eilvterm/17-23-073)
+- CSV 和 JSON 的 `source_xyz_d65_*`、`output_xyz_d65_*` 为相对三刺激值，白点 Y = 1。两端分别给出 `xy_d65_x`、`xy_d65_y`、`u_prime`、`v_prime` 和 `chromaticity` 状态。XYZ 任一分量非有限记为 `invalid`，三分量绝对值均不超过 10⁻¹² 记为 `black`，超出可实现范围记为 `outside`。只有 `defined` 给出色度，两端都有效时才写入 `delta_uv_prime`。单纯在屏幕色域外的刺激仍可具有有效色度。
+- `left_position_x/y/z` 与 `right_position_x/y/z` 保存左右图正在使用的三维绘图位置，已应用模型的比例和居中规则，尚未做相机投影。标准转换的 `target_*` 始终表示终点坐标。跨空间的过渡位置仅用于重现画面。
+- `display_unclipped_*` 和 `display_8bit_*` 表示当前输出色样在所选画布色域中的浮点值与裁剪量化结果。`dot_color_source` 指定辅助跟踪是否沿用输入色。`right_dot_8bit_*` 记录右图点色，`dot_shading` 标记是否附加明暗效果。带光照的点色记录的是底色。
+- 8-bit 量化将显示通道钳制到 0–1，再乘以 255 并四舍五入。距离半整数不超过 10⁻⁹ 个码值时按半码向上取整，例如 Oklab 往返把 0.5 变为 0.49999999999999994 时仍取 128。该规则仅用于绘制与导出的 8-bit 通道，XYZ、浮点信号、色差和越界判定不做此处理。
 - A、B 都对应原始采样格点，编号从 1 开始。改变密度时将各通道的归一化位置舍入到新网格。中灰快捷键在 R = G = B 的样本中选取相对 Y 最接近 0.18 的一点，白点对应采样区间上端。ACEScc 的端点沿用编码后的线性 0 与 1。
-- 分别对输入 A/B 和输出 A/B 计算色差。两端均使用显示裁剪前的颜色，ΔE₀₀ 按 CIELAB D50，ΔEOK 为 Oklab D65 原单位。标准转换取终点解码色，Look 取实际混合强度。XYZ 无效、超出可实现色度或相对 Y 高于参考白时省略相应一行的色差。这些指标无法预测 HDR 观看条件下的绝对感知阈值。
+- 分别对输入 A/B 和输出 A/B 计算色差。两端均使用显示裁剪前的颜色，ΔE₀₀ 按 CIELAB D50，ΔEOK 为 Oklab D65 原单位。标准转换取终点解码色，Look 取实际混合强度。固定 A 后，数据文件仅在 B 所在行写入 `ab_input_delta_e_00`、`ab_input_delta_e_ok` 和对应的 `ab_output_*` 数值。XYZ 无效、超出可实现色度或相对 Y 高于参考白时省略相应一行的色差。这些指标无法预测 HDR 观看条件下的绝对感知阈值。
 - 三维筛选在两幅图上保留同一组原始编号。目标负通道检查 RGB 坐标，LUT 模式检查 100% 原始输出。ACEScc 按编码后的通道值筛选，标为「ACEScc 负码值」。线性黑点编码约为 −0.3584，负码值本身无法判断色域越界。显示负通道与显示越界检查当前显示色域裁剪前的输出。通道判定容差为 10⁻⁷。PNG 将筛选结果与 HDR 样本选项取交集。页脚分别报告筛选隐藏的数量、剩余样本中因 HDR 输入域而省略的数量及全网格域外总数。A、B 的未绘制原因单独标注，同时满足两个排除条件时两者均列出。未选中的点不参与绘制和鼠标取样，已固定的读数保留。
 - 二维切片将完整 RGB 网格的六个面映射到 Oklab，每个网格单元按相同对角线分成两个三角形。固定 L 时画出与等明度平面的交线，横纵轴为 a、b。固定 h 时使用通过中性轴的半平面，仅保留 C ≥ 0，横纵轴为 C、L。「取当前源色」保留未舍入的明度或色相，分享链接也使用该值。切面只接触单一顶点时显示接触点，共面三角形保留边线。灰线为输入，彩线为输出，最大 C 取所有交线端点与接触点的最大色度。切片独立于三维筛选。线性插值精度受采样密度影响，非线性映射折叠或内部极值可能使截线与真实边界不同。
 - LUT 诊断对原文件每通道统计小于 0 和大于 1 的节点数。沿同名输入轴相邻两节点，输出下降记为局部反转，连续为 0 或连续为 1 记为边界平台。容差均为 10⁻⁷。平台仅提示可能发生裁剪。灰轴最大 C 和最大 |Δh| 使用当前网格和处理强度，按显示裁剪前的 Oklab 值计算。色相仅比较两端 C ≥ 0.01 的非中性输入，取最短角距。
@@ -45,7 +53,32 @@ ZCAM 采用 D65 相对 XYZ。源白与适配目标白的色度相同、两步适
 
 ## 视觉与色度实验
 
-播放时连续累积时间，曲线、读数和标签共用控件实际落到的采样值。波长游标每步 1 nm，曝光游标每步 0.05 EV 并显示两位小数。在 S-Log3 的标称上限附近，+5.25 EV 对应 Full 1022，+5.30 EV 已进入公式外推。
+播放时连续累积时间，曲线、读数和标签共用控件实际落到的采样值。配色函数每步 1 nm，黑体对照每步 5 nm，相机拟合随表格或共同网格取 5 或 10 nm。方向键逐点移动，按住 Shift 每次移动十点。曝光游标每步 0.05 EV 并显示两位小数。在 S-Log3 的标称上限附近，+5.25 EV 对应 Full 1022，+5.30 EV 已进入公式外推。
+
+### 演示与出版图版
+
+演示视图、窄屏读数和出版图版复用相同的计算结果。每张图保留当前条件和关键读数。演示时可展开详细参数。三维分享 URL 在演示时增加 `mode=present`，模型数值、采样与 LUT 指纹的约定不变。
+
+图版将当前参数和读数固定为一次快照。二维绘图复用原始绘图函数，按出版矩形重新绘制。三维图版沿用 PNG 的筛选、HDR 模型输入域及相机取景规则。位深实验保留原画布像素，以免重采样时虚增可辨灰阶。SVG 使用独立的路径、文字、渐变和嵌入的图像。色度底色及可选球面着色包含栅格。纸面主题不修改图内观察背景。SVG 适合继续编辑，文字使用阅读端的可用字体。[W3C SVG 路径](https://www.w3.org/TR/SVG2/paths.html)
+
+PNG 和 PDF 由浏览器把同一份图版绘入 sRGB。宽色域源画布转到 sRGB 后可能有额外的色域裁剪，数值验算应使用 CSV 或 JSON。PDF 为宽 10 英寸的单页 RGB 图像，2400 和 3600 px 分别对应 240 和 360 ppi。像素采用无损压缩，中文与数学符号固定在图像中。文件没有印刷用 ICC 输出条件，也不代表实际屏幕的 HDR 亮度。[PDF 图像字典](https://opensource.adobe.com/dc-acrobat-sdk-docs/pdfstandards/pdfreference1.6.pdf#page=340)
+
+### 图表数值与 CSV
+
+图表按点击导出时的控件状态生成 UTF-8 CSV。正在播放的图表会暂停并保留文件中所选的取样位置。取样列保留计算精度，`selected` 标记当前行。物理量、取样和裁剪按下列约定解释。浏览器未允许下载时，仍可查看和复制同一快照。自动复制去掉文件开头的 UTF-8 BOM，文本框中的换行由浏览器规范化。
+
+- **白点局部图**在 CIE 1960 uv 平面等比例绘制，轴范围随两点缩放。箭头从黑体指向对照，蓝色虚线经过对照色温对应的普朗克轨迹点并沿法线延伸。两点重合时不绘制方向箭头。导出的 `blackbody_u_1960`、`blackbody_v_1960` 和对应的 `reference_*` 为此图的坐标。1976 坐标满足 u′ = u、v′ = 1.5v。
+
+- **黑体辐射**按波长计算相对辐射，380–780 nm 每 5 nm 一行，各自除以 560 nm 处的值。默认对照为 [CIE D65](https://cie.co.at/datatable/cie-standard-illuminant-d65)，固定黑体后换用所选温度下的光谱。CSV 的 `blackbody_*` 和 `reference_*` 含两组 xy、u′v′、反算 CCT 及 Duv，另列当前倒色温、峰值波长和两者的 `delta_uv_prime`。勾选六档叠加时附加六列，并将纵轴固定到 0–8。底色以单色光示意波长。光谱峰值来自连续的波长域普朗克函数，λmax = c₂ / (4.965114231744276 × T)，其中 c₂ 与本图使用的 1.4388×10⁻² m·K 一致。[NIST · Wien 位移常数的表达式](https://physics.nist.gov/cuu/pdf/RevModPhys.93.025010.pdf#page=49)
+- **白点与色度距离**使用完整 [CIE 1931 2° 观察者](https://cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer) 的 360–830 nm 数据积分黑体。D65 对照点采用 [BT.709 标称白点](https://www.itu.int/rec/R-REC-BT.709/en) (0.3127, 0.3290)，与短窗口光谱单独定义。6504 K 黑体和 D65 的 Δu′v′ 约为 0.00383。Duv 在 CIE 1960 uv 中计算相对普朗克轨迹的有符号距离，两个值分别约为 0 和 +0.00321。[Ohno · CCT 与 Duv](https://www.nist.gov/publications/practical-use-and-calculation-cct-and-duv)
+- **配色函数**每张表有 401 行。两图均含 2° XYZ 配色函数和同一波长的 xy、u′v′。XYZ 图开启 10° 叠加时额外导出 10° 配色函数和 xy。RGB 图用 `rgb_interpolated` 标记在相邻原表点间插值的 320 行。XYZ 与 RGB 的单位不同。
+- **相机拟合**使用页面载入的六位小数传感器表。令 S 与 C 分别为每列对应一个波长的相机 RGB 矩阵与观察者 XYZ 配色函数矩阵。拟合矩阵 M = C Sᵀ (S Sᵀ)⁻¹，局部残差为 M S − C，合计相对残差为两者的 Frobenius 范数之比 ‖M S − C‖ / ‖C‖。CSV 逐点输出参与拟合的网格、原表 `sensor_*`、上图 `plotted_*`、观察者、拟合结果和带符号残差。`matrix_X_R` 等九列为原表拟合系数，`relative_rms` 和各通道残差按比例导出。切到共同网格时，两图、读数和文件都使用 400–680 nm 间的 29 个相机点。上图仍按该相机原表的最大通道值归一，这一步不参与拟合。
+- **CIE 色度图**每行表示一种工作空间相对所选对照空间的结果。xy 与 u′v′ 各自用原生基色三角形计算。面积比 = 所选面积 / 对照面积，覆盖率 = 交集面积 / 对照面积。两者按比例导出，1 表示 100%。选中行的 `probe_x` 和 `probe_y` 保存当前取样点的 xy。其余 `probe_*` 列记录 u′v′、可见范围及色域分类、CCT、Duv 和距所选白点的 Δu′v′。仅在有效范围内给出 CCT、Duv。可见范围用 1 nm 光谱轨迹的凸包判断，主色域和对照色域的面积计算独立于该凸包。自由取样时可点击或按回车锁定，再移动到导出按钮。交集由对照三角形的三个半平面依次裁切得到。保留虚基色，视野缩放和光谱轨迹均不参与裁切。Adobe RGB (1998) 对 Display P3 的 xy 面积比约 99.44%，覆盖率约 87.76%。这两项指标不能代表三维色体积或设备实测覆盖率。
+- **传递函数和色调映射**绘制曲线和查找斜率峰值使用百分之一档网格。标称端点在两点之间时另插入精确的分界值。每条已选曲线按控件的 0.05 EV 网格导出，游标、读数和文件都使用绘图网格中的同一采样点。`vertical_axis` 标记当前显示信号或斜率。传递函数的 `linear_input` 是各自相对参考白的线性倍数，PQ 另给 cd/m²，HLG 另给参考白换算后的场景光。色调映射以 0.18 为零档，`linear_input` 已含中灰系数。斜率是 ±0.01 档中心差分的每档信号变化。公式外推保留浮点信号和 `slope_per_ev`，`code_10bit` 与 `code_slope_per_ev` 留空。LogC4 与 S-Log3 的 `native_code_10bit` 保留原生码，切换 Legal 不会覆盖该值。
+
+- **局部视图与双游标**在已勾选曲线上保留完整的 0.05 EV 网格。`focused` 标记突出曲线，`in_view_window` 表示曝光是否在当前横轴范围，`nominal_only` 表示隐藏外推段。原始采样值与 `extrapolated` 仍保留。固定游标 A 后，`cursor_a` 标记锚点，`cursor_a_ev` 记录锚点曝光，`selected` 仍标记当前游标 B。仅 B 行写入 `b_minus_a_ev`、`b_minus_a_signal`、`b_minus_a_slope_per_ev`、`b_minus_a_code_10bit`。斜率差的单位为信号/档。码值差由同一码值范围中两个已量化的整数相减，任一端外推时留空。
+
+### 其他实验条件
 
 - **白点适配**采用 CSS 的 D65 和 D50 白点，将同一组 D65 XYZ 直接作为 D50 数值解读，或用 Bradford 求 D50 对应色。两个结果在同一 D50 CIELAB 中计算 ΔE₀₀，并按各自的白点转为同屏色样。18% 线性中灰在正确适配下保持中性，两种解读相差 ΔE₀₀ 8.903。物体换光后的反射光谱另见同色异谱图。[W3C CSS Color 4 转换公式](https://www.w3.org/TR/css-color-4/#color-conversion-code)
 - **PQ 参考灰**采用 BT.2408-7 表 1 的标称制作条件。18% 反射灰卡对应约 26 cd/m²，ST 2084 编码后为 10-bit Full 389、Legal 397。取 203 cd/m² 显示白的 18% 则是 36.54 cd/m²，分别为 420、424。曲线保留显示光横轴，方点标记灰卡，汇总表随码值范围切换。[ITU-R BT.2408-7 表 1](https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-7-2023-PDF-E.pdf#page=8)
@@ -148,6 +181,7 @@ XYZ 误差主要来自不同文献中 ProPhoto 基色和摄影机矩阵的舍入
 
 `npm run generate:figure-data`（需要与上文相同的 `REFERENCE_PYTHON` 环境）运行 `scripts/generate-figure-data.py`，从 Colour Science 0.4.4 导出：
 
+- `scripts/data/cie/CIE_xyz_1931_2deg.csv` 为 [CIE 2019 原表](https://doi.org/10.25039/CIE.DS.xvudnb9b)（CC BY-SA 4.0），生成器按 CIE 公布的 SHA-256 核验。Colour 0.4.4 对 819–829 nm 间的八个微小 ȳ 值有末位舍入，应用直接采用 CIE 原数值，独立对照保留 Colour 的表。光谱轨迹、凸包和 5 nm 积分权重均由同一份原表生成。[数据出处与许可](../scripts/data/cie/README.md)
 - `src/data/spectral.json` 包含 360–830 nm、1 nm 的 CIE 1931 2° 和 CIE 1964 10° 观察者。配色函数图直接读取 380–780 nm 内的 401 个表值，色度图使用完整轨迹。10° 原表从 560 nm 起缺省的 z̄₁₀ 沿用 Colour 的零值约定。历史 CIE RGB 曲线来自 Wright 和 Guild 实验换基后的 5 nm 数据，网格间的读数标为插值。A 与 D65 的光谱积分使用配套的 5 nm 权重。[CIE 2° 原表](https://cie.co.at/datatable/cie-1931-colour-matching-functions-2-degree-observer) · [CIE 10° 原表](https://cie.co.at/datatable/cie-1964-colour-matching-functions-10-degree-observer) · [CIE RGB 历史依据](https://doi.org/10.1002/col.20020)
 - 相机网格按来源表的采样点计数。Sigma SD Merrill 有 29 点（400–680 nm、10 nm），另外三份表各有 81 点（380–780 nm、5 nm）。「四机共同网格」取四表共有的 29 个波长。Sony 在 730–780 nm 的 11 行 RGB 值相同，保留表值参与拟合。网格间隔和行数只能说明公开表的分辨率，独立测量次数须查仪器记录。Sigma 合计相对 RMS 为 36.14%。ARRI D21 与 Sony α7S III 原表随附于 `scripts/data/rawtoaces-data/`。[rawtoaces 原表](https://github.com/AcademySoftwareFoundation/rawtoaces-data/tree/e9b8503cf8a0641f40e5345d9757bde60c15f423/data/camera) · [NPL 相机数据](https://github.com/colour-science/colour/blob/v0.4.4/colour/characterisation/datasets/cameras/dslr/sensitivities.py)
 - `src/data/gamuts.json`：Pointer（1980）色域（SC 光源下的 LCh，以及经 Bradford 适配到 D65 的 XYZ）、MacAdam（1942）椭圆（计算值列），以及 CIE 1931 2° 原始观察者 360–830 nm、1 nm 的 xy 轨迹。
@@ -156,10 +190,15 @@ XYZ 误差主要来自不同文献中 ProPhoto 基色和摄影机矩阵的舍入
 - `src/data/aces2-rec709-100nit.json` 保存固定预设的 360 组尖点明度 J、平滑后的彩度 M 和上包络逆指数。生成脚本读取 OpenColorIO 2.6.0 的着色器参数表，无需 GPU，并核对写入的十进制数能逐项还原原始单精度系数。浏览器以双精度计算非均匀色相节点、AP1 可达彩度表、插值和逐点变换。独立 CPU 对照使用同一预设，网页不读取测试输出。
 - `tests/reference/aces2.json`：由 `scripts/generate-aces2-reference.py` 调用 OpenColorIO 2.6.0 的内置变换生成（CPU 路径）：线性 Rec.709 经 Bradford 内置变换进入 ACES2065-1，再经 `ACES-OUTPUT - ACES2065-1_to_CIE-XYZ-D65 - SDR-100nit-REC709_2.0` 与 `DISPLAY - CIE-XYZ-D65_to_sRGB` 得到 sRGB 码值；覆盖 9³ 色调映射晶格、−10 至 +8 档中性灰阶、14 个极值与边界色及 2,048 个非晶格样本。
 
+对照基色时，独立计算使用 Colour 的原生三角形。ProPhoto RGB 在 Colour 0.4.4 中仅保留四位小数，生成器明确改用 [W3C 公布的六位小数](https://www.w3.org/TR/css-color-4/#predefined-prophoto-rgb) 对齐定义。SciPy 按两个三角形的六个半平面求交，以 Qhull 求面积。浏览器逐边裁切。黑体峰值在 Python 中单独对连续辐射函数做数值寻优，相机矩阵以 NumPy 最小二乘解交叉验证。
+
 已核对（`tests/figures-science.test.ts`）：
 
 | 项目                                                     | 参考                                           |                            容差 |
 | -------------------------------------------------------- | ---------------------------------------------- | ------------------------------: |
+| 九种色域的 81 组有序对，xy 与 u′v′ 面积比和覆盖率        | SciPy HalfspaceIntersection / ConvexHull       |                       各 1×10⁻⁹ |
+| 六个温度下的 610 nm 相对值、峰值波长、至 D65 的 Δu′v′    | Colour 黑体光谱、SciPy 寻优、Luv               |      1×10⁻¹²、0.0001 nm、1×10⁻⁹ |
+| 四机两种网格，3×3 矩阵、550 nm 拟合值和合计相对残差      | NumPy lstsq                                    |                          1×10⁻⁹ |
 | ZCAM J、C、h（白 203 cd/m²，L_A = Y_b = 40.6，普通环境） | `XYZ_to_ZCAM`                                  |                          1×10⁻⁶ |
 | ZCAM 逆变换往返                                          | —                                              |                          1×10⁻⁷ |
 | IPT、HPE LMS                                             | `XYZ_to_IPT`                                   |                         1×10⁻¹² |

@@ -670,7 +670,12 @@ export function plotGuides(target: ColorTarget, equalAxes: boolean) {
       ];
       values = [1, 1, 1];
   }
+  let grid: 'cartesian' | 'polar' | 'hexagon' = 'cartesian';
+  if (['oklch', 'lch', 'lchuv', 'hsl', 'hsv', 'zcam'].includes(target.kind))
+    grid = 'polar';
+  if (target.kind === 'hexcone') grid = 'hexagon';
   return {
+    grid,
     origin: targetPosition(origin, target, equalAxes),
     originLabel: target.kind === 'log' ? '−0.36' : '0',
     ends: ends.map((coords) => targetPosition(coords, target, equalAxes)),

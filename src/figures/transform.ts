@@ -1,6 +1,7 @@
 import Color from 'colorjs.io';
 import agxReference from '../data/agx-reference.json' with { type: 'json' };
 import { el } from '../dom';
+import { platePainters } from '../plate-source';
 import { defaultState, type Vec3 } from '../model';
 import { gamutCompress } from '../science/gamut-compress';
 import { aces2Srgb } from '../science/aces2';
@@ -61,7 +62,7 @@ const reducedMotion = () =>
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function latticeFigure(spec: LatticeSpec) {
-  return ({ host, controls, readout }: FigureContext) => {
+  return ({ host, controls, readout, measure }: FigureContext) => {
     const camera = Object.assign(defaultState(), {
       zoom: spec.zoom ?? 0.95,
       yaw: Math.PI / 4,
@@ -84,6 +85,10 @@ function latticeFigure(spec: LatticeSpec) {
     const view = new VolumeView(canvas, camera, paint, (node) => {
       const [r, g, b] = nodes[node].map((v) => Math.round(v * (N - 1)));
       track({ label: `节点 ${r}·${g}·${b}`, u: nodes[node] });
+    });
+    platePainters.set(canvas, (ctx) => {
+      const surface = new VolumeView(ctx.canvas, { ...camera });
+      surface.draw(data, null);
     });
     const caption = (
       progress: number,
@@ -164,6 +169,18 @@ function latticeFigure(spec: LatticeSpec) {
       };
       paint();
       const text = caption(t, current);
+      // Interpolated positions are for teaching, not model coordinates.
+      const stage = spec.keyframes[t];
+      if (stage) {
+        const values = (stage.format ?? fixed)(stage.position(tracked.u));
+        measure(
+          ['跟踪', tracked.label, css(hereColor)],
+          [stage.short + ' · R', values[0]],
+          [stage.short + ' · G', values[1]],
+          [stage.short + ' · B', values[2]],
+        );
+      } else
+        measure(['跟踪', tracked.label, css(hereColor)], ['状态', '过渡示意']);
       if (liveCaption.textContent !== text) liveCaption.textContent = text;
       canvas.setAttribute(
         'aria-description',

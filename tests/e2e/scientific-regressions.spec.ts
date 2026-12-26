@@ -216,7 +216,7 @@ test('metamerism reports stimulus and adapted chromaticities separately', async 
 }) => {
   await page.goto('/?fig=metamerism');
   await page.getByRole('button', { name: 'A 白炽灯' }).click();
-  const cells = page.locator('.readout-grid > span');
+  const cells = page.locator('.readout-grid :is(th,td)');
   await expect(cells).toHaveText([
     'xy 色度',
     '样本 1',

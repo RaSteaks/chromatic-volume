@@ -1,3 +1,5 @@
+import { platePainters } from '../plate-source';
+import { presenting } from '../presentation';
 import { bindCanvasPointer } from '../canvas-input';
 import {
   canvasSettings,
@@ -14,11 +16,10 @@ import type { Vec3 } from '../model';
 
 export const INK = {
   canvas: '#161616',
-  grid: '#ffffff0d',
-  axis: '#ffffff2a',
-  text: '#b3b3b3',
-  bright: '#efefef',
-  accent: '#b6a0f4',
+  grid: '#ffffff13',
+  axis: '#ffffff35',
+  text: '#bdbdbd',
+  bright: '#f3f3f3',
 };
 export const SERIES = [
   '#e0797a',
@@ -40,6 +41,7 @@ export function createCanvas(
   const canvas = el('canvas', { role: 'img', 'aria-label': label });
   host.append(canvas);
   const ctx = canvas.getContext('2d', canvasSettings)!;
+  platePainters.set(canvas, paint);
   canvas.dataset.display = displayGamut;
   let width = 0,
     height = 0,
@@ -133,6 +135,12 @@ export function ticks(from: number, to: number, step: number) {
     values.push(Math.round(v / step) * step);
   return values;
 }
+/** Allow larger type on projected figures without crowding phone plots. */
+export function chartFont(width: number, base = 12) {
+  return presenting() && width >= 620
+    ? base + Math.min(5, Math.floor(width / 370) + 1)
+    : base;
+}
 export function axes(
   ctx: CanvasRenderingContext2D,
   f: Frame,
@@ -140,6 +148,7 @@ export function axes(
     xTicks: number[];
     yTicks: number[];
     xLabel?: string;
+    shortXLabel?: string;
     yLabel?: string;
     xFormat?: (v: number) => string;
     yFormat?: (v: number) => string;
@@ -150,7 +159,12 @@ export function axes(
 ) {
   ctx.save();
   ctx.lineWidth = 1;
-  ctx.font = '12px ui-monospace, SFMono-Regular, monospace';
+  const fontSize = chartFont(f.width);
+  const yTitleSize = Math.min(
+    fontSize,
+    Math.floor((f.left - 7 - fontSize * 2.5) * 0.95),
+  );
+  ctx.font = `${fontSize}px ui-monospace, SFMono-Regular, monospace`;
   ctx.fillStyle = INK.text;
   ctx.strokeStyle = INK.grid;
   ctx.textAlign = 'center';
@@ -173,32 +187,46 @@ export function axes(
   }
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
+  let previousY = Infinity;
   for (const v of options.yTicks) {
     const y = Math.round(f.sy(v)) + 0.5;
     ctx.beginPath();
     ctx.moveTo(f.left, y);
     ctx.lineTo(f.left + f.width, y);
     ctx.stroke();
+    if (Math.abs(y - previousY) < fontSize + 2) continue;
     ctx.fillText((options.yFormat ?? String)(v), f.left - 7, y);
+    previousY = y;
   }
   ctx.strokeStyle = INK.axis;
   ctx.strokeRect(f.left + 0.5, f.top + 0.5, f.width, f.height);
-  ctx.font = '12px -apple-system, "PingFang SC", sans-serif';
+  ctx.font = labelFont(fontSize);
   if (options.xLabel) {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'bottom';
+    const x = f.left + f.width / 2;
+    const room = Math.max(
+      1,
+      2 * Math.min(x, ctx.canvas.width / ctx.getTransform().a - x) - 8,
+    );
+    const title =
+      options.shortXLabel && ctx.measureText(options.xLabel).width > room
+        ? options.shortXLabel
+        : options.xLabel;
     ctx.fillText(
-      options.xLabel,
-      f.left + f.width / 2,
-      f.top + f.height + (options.xLabelOffset ?? 38),
+      title,
+      x,
+      f.top + f.height + (options.xLabelOffset ?? fontSize + 26),
+      room,
     );
   }
   if (options.yLabel) {
-    ctx.translate(12, f.top + f.height / 2);
+    ctx.font = labelFont(Math.max(11, yTitleSize));
+    ctx.translate(Math.max(10, f.left - 55), f.top + f.height / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(options.yLabel, 0, 0);
+    ctx.fillText(options.yLabel, 0, 0, Math.max(1, f.height + 10));
   }
   ctx.restore();
 }
@@ -262,17 +290,22 @@ export function label(
 export function probe(
   canvas: HTMLCanvasElement,
   onProbe: (point: { x: number; y: number } | null) => void,
+  currentPosition: () => { x: number; y: number } | null,
+  toggleLock?: () => void,
 ) {
   canvas.tabIndex = 0;
   canvas.dataset.probe = '';
-  let last: { x: number; y: number } | null = null;
   const at = (event: PointerEvent) => {
     const rect = canvas.getBoundingClientRect();
-    last = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    onProbe(last);
+    onProbe({ x: event.clientX - rect.left, y: event.clientY - rect.top });
   };
   const unbindPointer = bindCanvasPointer(canvas, {
-    tap: at,
+    tap(event) {
+      at(event);
+      // Touch has no hover or mouse-leave reset. Every tap can replace
+      // the previous reading directly, without an intervening unlock.
+      if (event.pointerType === 'mouse') toggleLock?.();
+    },
     drag: at,
     hover: at,
   });
@@ -280,6 +313,11 @@ export function probe(
     if (event.pointerType === 'mouse') onProbe(null);
   };
   const key = (event: KeyboardEvent) => {
+    if (event.key === 'Enter' && toggleLock) {
+      event.preventDefault();
+      if (!event.repeat) toggleLock();
+      return;
+    }
     const step = event.shiftKey ? 24 : 4;
     const delta: Record<string, [number, number]> = {
       ArrowLeft: [-step, 0],
@@ -290,12 +328,16 @@ export function probe(
     const move = delta[event.key];
     if (!move) return;
     event.preventDefault();
-    last ??= { x: canvas.clientWidth / 2, y: canvas.clientHeight / 2 };
-    last = {
-      x: Math.min(Math.max(last.x + move[0], 0), canvas.clientWidth),
-      y: Math.min(Math.max(last.y + move[1], 0), canvas.clientHeight),
+    // A pointer can move while a reading is locked. Scale and coordinate
+    // changes also invalidate old pixels. Start at the visible sample.
+    const anchor = currentPosition() ?? {
+      x: canvas.clientWidth / 2,
+      y: canvas.clientHeight / 2,
     };
-    onProbe(last);
+    onProbe({
+      x: Math.min(Math.max(anchor.x + move[0], 0), canvas.clientWidth),
+      y: Math.min(Math.max(anchor.y + move[1], 0), canvas.clientHeight),
+    });
   };
   canvas.addEventListener('pointerleave', leave);
   canvas.addEventListener('keydown', key);
@@ -305,6 +347,70 @@ export function probe(
     canvas.removeEventListener('keydown', key);
   };
 }
+/** Snap pointers and keyboard navigation to the same sampling grid. A
+ * four-pixel keyboard step can skip or repeat samples after a resize. */
+export function axisProbe(
+  canvas: HTMLCanvasElement,
+  getFrame: () => Frame | undefined,
+  select: (value: number) => void,
+) {
+  let min: number, max: number, step: number, value: number;
+  canvas.tabIndex = 0;
+  canvas.dataset.probe = '';
+  canvas.setAttribute('role', 'slider');
+  canvas.setAttribute(
+    'aria-description',
+    '方向键逐点移动，Shift 加方向键移动十个采样点，Home 和 End 定位两端。',
+  );
+  const choose = (coordinate: number) => {
+    const snapped = min + Math.round((coordinate - min) / step) * step;
+    select(Math.min(max, Math.max(min, snapped)));
+  };
+  const at = (event: PointerEvent) => {
+    const f = getFrame();
+    if (f) choose(f.ix(event.clientX - canvas.getBoundingClientRect().left));
+  };
+  const key = (event: KeyboardEvent) => {
+    const jump = event.shiftKey ? 10 * step : step;
+    const positions = new Map([
+      ['ArrowLeft', value - jump],
+      ['ArrowDown', value - jump],
+      ['ArrowRight', value + jump],
+      ['ArrowUp', value + jump],
+      ['Home', min],
+      ['End', max],
+    ]);
+    const next = positions.get(event.key);
+    if (next === undefined) return;
+    event.preventDefault();
+    choose(next);
+  };
+  const stop = bindCanvasPointer(canvas, { tap: at, hover: at, drag: at });
+  canvas.addEventListener('keydown', key);
+  return {
+    set(
+      current: number,
+      spacing: number,
+      first: number,
+      last: number,
+      text: string,
+    ) {
+      min = first;
+      max = last;
+      step = spacing;
+      value = current;
+      canvas.setAttribute('aria-valuemin', String(first));
+      canvas.setAttribute('aria-valuemax', String(last));
+      canvas.setAttribute('aria-valuenow', String(current));
+      canvas.setAttribute('aria-valuetext', text);
+    },
+    destroy() {
+      stop();
+      canvas.removeEventListener('keydown', key);
+    },
+  };
+}
+
 /** Crosshair marker at a canvas position, clipped to the frame. */
 export function crosshair(
   ctx: CanvasRenderingContext2D,
@@ -374,18 +480,49 @@ export function readoutTable(
   rows: (string | Node)[][],
   numericChars?: number,
 ) {
-  const numericColumn = numericChars ? `${numericChars}ch` : 'auto';
-  return el(
-    'div',
-    {
-      class: 'readout-grid',
-      style: `grid-template-columns: minmax(0, 1fr) repeat(${head.length - 1}, ${numericColumn})`,
-    },
-    ...head.map((h, i) => el('span', { class: i ? 'head' : 'head key' }, h)),
-    ...rows.flatMap((row) =>
-      row.map((cell, i) => el('span', i ? {} : { class: 'key' }, cell)),
+  // Actual table semantics retain header associations when a reader
+  // navigates cells without seeing their alignment or colour.
+  const table = el(
+    'table',
+    numericChars
+      ? { style: `table-layout:fixed; --column:${numericChars}ch` }
+      : {},
+    el(
+      'thead',
+      {},
+      el(
+        'tr',
+        {},
+        ...head.map((name, i) =>
+          el(
+            'th',
+            {
+              class: i ? 'head' : 'head key',
+              scope: 'col',
+              ...(name ? {} : { 'aria-label': i ? '值' : '项目' }),
+            },
+            name,
+          ),
+        ),
+      ),
+    ),
+    el(
+      'tbody',
+      {},
+      ...rows.map((row) =>
+        el(
+          'tr',
+          {},
+          ...row.map((cell, i) =>
+            i
+              ? el('td', {}, cell)
+              : el('th', { scope: 'row', class: 'key' }, cell),
+          ),
+        ),
+      ),
     ),
   );
+  return el('div', { class: 'readout-grid' }, table);
 }
 
 /**

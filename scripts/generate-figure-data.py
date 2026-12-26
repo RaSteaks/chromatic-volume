@@ -24,13 +24,15 @@ The generator never imports website code.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 import warnings
 from pathlib import Path
 
 import numpy as np
-from scipy.spatial import ConvexHull
+from scipy.optimize import minimize_scalar
+from scipy.spatial import ConvexHull, HalfspaceIntersection
 
 warnings.filterwarnings("ignore")
 import colour  # noqa: E402
@@ -66,9 +68,21 @@ cmf_values = cmfs.values
 # adjacent 5 nm samples can put monochromatic primaries outside the polygon.
 locus_observer = colour.MSDS_CMFS["CIE 1931 2 Degree Standard Observer"]
 assert locus_observer.shape.interval == 1
-locus_xy = colour.XYZ_to_xy(locus_observer.values)
 cmfs_10 = colour.MSDS_CMFS["CIE 1964 10 Degree Standard Observer"]
 assert cmfs_10.shape == locus_observer.shape
+# Colour 0.4.4 rounds eight small y-bar values above 818 nm. Use the CIE
+# table for the app, keeping Colour's own observer as the independent check.
+# Its published SHA-256 uses CRLF while Git normalizes text files to LF.
+cie_file = ROOT / "scripts/data/cie/CIE_xyz_1931_2deg.csv"
+cie_bytes = cie_file.read_text(encoding="ascii").replace("\n", "\r\n").encode("ascii")
+if hashlib.sha256(cie_bytes).hexdigest() != "fa663e3535a7e0763a745993a1f0a192eb0275ac46ad2d1befd7626841e713c1":
+    raise ValueError("CIE 1931 observer differs from DOI 10.25039/CIE.DS.xvudnb9b")
+cie_rows = np.loadtxt(cie_file, delimiter=",")
+np.testing.assert_array_equal(cie_rows[:, 0], locus_observer.wavelengths)
+observer_table = cie_rows[:, 1:]
+locus_xy = colour.XYZ_to_xy(observer_table)
+locus_credit = "CIE 2019, 10.25039/CIE.DS.xvudnb9b (CC BY-SA 4.0)"
+integration_rows = observer_table[WAVELENGTHS - int(locus_observer.shape.start)]
 wright_guild = colour.MSDS_CMFS["Wright & Guild 1931 2 Degree RGB CMFs"].copy().align(SHAPE)
 d65 = resample(colour.SDS_ILLUMINANTS["D65"])
 illuminant_a = resample(colour.SDS_ILLUMINANTS["A"])
@@ -109,18 +123,18 @@ for name in colour.MSDS_CAMERA_SENSITIVITIES:
 write(
     ROOT / "src/data/spectral.json",
     {
-        "source": "Colour Science 0.4.4 datasets; ARRI / Sony camera sensitivities from AMPAS rawtoaces-data e9b8503 (Apache-2.0)",
+        "source": f"observer1931 and cmf: {locus_credit}. Other tables: Colour Science 0.4.4 datasets; ARRI / Sony camera sensitivities from AMPAS rawtoaces-data e9b8503 (Apache-2.0)",
         "start": 380,
         "step": 5,
         "observer1931": {
             "start": int(locus_observer.shape.start),
             "step": int(locus_observer.shape.interval),
-            "xyz": rounded(locus_observer.values, 12),
+            "xyz": observer_table.tolist(),
         },
         "cmf": {
-            "x": rounded(cmf_values[:, 0]),
-            "y": rounded(cmf_values[:, 1]),
-            "z": rounded(cmf_values[:, 2]),
+            "x": integration_rows[:, 0].tolist(),
+            "y": integration_rows[:, 1].tolist(),
+            "z": integration_rows[:, 2].tolist(),
         },
         "observer1964": {
             "start": int(cmfs_10.shape.start),
@@ -148,16 +162,19 @@ xyz_d65 = chromatic_adaptation_VonKries(
     xyz_sc, colour.xy_to_XYZ(xy_sc), colour.xy_to_XYZ(xy_d65), transform="Bradford"
 )
 ellipses = DATA_MACADAM_1942_ELLIPSES
+locus_hull = ConvexHull(locus_xy)
 write(
     ROOT / "src/data/gamuts.json",
     {
         "spectralLocus": {
+            "source": locus_credit,
             "start": int(locus_observer.shape.start),
             "step": 1,
-            "xy": rounded(locus_xy),
+            "xy": locus_xy.tolist(),
             # Any nonnegative mixture of wavelengths lies in the convex hull,
             # including the purple boundary and the small concavities of the tabulated locus.
-            "hullEquations": rounded(ConvexHull(locus_xy).equations, 12),
+            "hullVertices": locus_hull.vertices.tolist(),
+            "hullEquations": rounded(locus_hull.equations, 12),
         },
         "pointer": {
             "source": "Pointer (1980), via Colour Science 0.4.4",
@@ -281,6 +298,81 @@ bb_xy = [
 ]
 daylight_xy = [colour.temperature.CCT_to_xy_CIE_D(t).tolist() for t in [4000, 5000, 6500, 10000]]
 
+# Use Colour's Luv conversion and Qhull half-spaces, independently of the
+# browser's direct u′v′ formula and sequential polygon clipping.
+def ucs_1976(xy):
+    return colour.Luv_to_uv(colour.XYZ_to_Luv(colour.xy_to_XYZ(xy)))
+
+
+def compare_triangles(selected, reference, white):
+    a = ConvexHull(selected)
+    b = ConvexHull(reference)
+    # D65 lies strictly inside each pair, also for RGB spaces adopted at D50/D60.
+    common = HalfspaceIntersection(np.vstack([a.equations, b.equations]), white)
+    return [a.volume / b.volume, ConvexHull(common.intersections).volume / b.volume]
+
+
+primaries = {
+    key: colour.RGB_COLOURSPACES[name].primaries
+    for key, name in {
+        "srgb-linear": "sRGB", "p3-linear": "Display P3", "a98rgb-linear": "Adobe RGB (1998)",
+        "rec2020-linear": "ITU-R BT.2020",
+        "acescg": "ACEScg", "camera-sgamut3": "S-Gamut3", "camera-arri4": "ARRI Wide Gamut 4",
+        "dwg-linear": "DaVinci Wide Gamut",
+    }.items()
+}
+# Colour 0.4.4 rounds these primaries to four decimal places. Use the
+# published six-digit definition, https://www.w3.org/TR/css-color-4/#predefined-prophoto-rgb
+primaries["prophoto-linear"] = np.array([
+    [0.734699, 0.265301], [0.159597, 0.840403], [0.036598, 0.000105],
+])
+comparisons = [
+    {
+        "selected": first, "reference": second,
+        "xy": rounded(compare_triangles(a, b, xy_d65), 12),
+        "uv": rounded(compare_triangles(ucs_1976(a), ucs_1976(b), ucs_1976(xy_d65)), 12),
+    }
+    for first, a in primaries.items() for second, b in primaries.items()
+]
+
+# Solve on the same published grids (six decimal sensor tables) using
+# NumPy's least squares solver, independently of the web normal equations.
+grids = {
+    name: camera["start"] + np.arange(len(camera["r"])) * camera["step"]
+    for name, camera in cameras.items()
+}
+common_nm = sorted(set.intersection(*(set(w) for w in grids.values())))
+camera_fits = []
+for name, camera in cameras.items():
+    sensors = np.column_stack([camera[c] for c in "rgb"])
+    for common in (False, True):
+        wavelengths = np.array(common_nm) if common else grids[name]
+        sensor = sensors[np.searchsorted(grids[name], wavelengths)]
+        expected = locus_observer[wavelengths]
+        coeff, _, rank, _ = np.linalg.lstsq(sensor, expected, rcond=None)
+        assert rank == 3
+        fitted = sensor @ coeff
+        camera_fits.append({
+            "name": name, "common": common, "matrix": rounded(coeff.T, 11),
+            "at550": rounded(fitted[np.searchsorted(wavelengths, 550)], 11),
+            "rms": float(np.linalg.norm(fitted - expected) / np.linalg.norm(expected)),
+        })
+
+bb_probes = []
+for t in [2000, 3000, 3200, 5600, 6504, 10000]:
+    sd = colour.sd_blackbody(t, locus_observer.shape)
+    xy = colour.XYZ_to_xy(colour.sd_to_XYZ(sd, locus_observer, method="Integration"))
+    # Maximise radiance over wavelength rather than reusing Wien's constant.
+    peak = minimize_scalar(
+        lambda nm: -colour.colorimetry.planck_law(nm * 1e-9, t, c2=1.4388e-2),
+        bounds=(250, 1600), method="bounded"
+    )
+    assert peak.success
+    bb_probes.append({
+        "kelvin": t, "s610": sd[610] / sd[560], "peakNm": float(peak.x),
+        "distanceD65": float(np.linalg.norm(ucs_1976(xy) - ucs_1976(xy_d65))),
+    })
+
 pulses = [(450, 550), (500, 600), (380, 450), (600, 780), (550, 650)]
 illuminant_e = colour.sd_ones(SHAPE)
 optimal = []
@@ -398,7 +490,9 @@ write(
         },
         "logc4": colour.models.log_encoding_ARRILogC4(linear).tolist(),
         "slog3": colour.models.log_encoding_SLog3(linear).tolist(),
-        "blackbody": {"temperatures": temperatures, "xy": bb_xy},
+        "blackbody": {"temperatures": temperatures, "xy": bb_xy, "probes": bb_probes},
+        "gamutComparisons": comparisons,
+        "cameraFits": camera_fits,
         "daylight": {"temperatures": [4000, 5000, 6500, 10000], "xy": daylight_xy},
         "optimal": optimal,
         "outsideOptimal": outside_optimal,

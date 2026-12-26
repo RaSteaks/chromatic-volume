@@ -218,6 +218,7 @@ export function stateUrl(
   origin: string,
   sampleNumber?: number,
   display?: DisplayGamut,
+  presentation = false,
 ): string {
   const url = new URL('/', origin);
   // A previously imported LUT is private to the workbench unless it is in use.
@@ -226,5 +227,6 @@ export function stateUrl(
   if (sampleNumber !== undefined)
     url.searchParams.set('sample', String(sampleNumber));
   if (display) url.searchParams.set('display', display);
+  if (presentation) url.searchParams.set('mode', 'present');
   return url.href;
 }

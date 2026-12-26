@@ -20,7 +20,12 @@ import {
 // Neutral codes have the same transfer and white point in sRGB and Display P3.
 const gray = (code: number) => channelsCss([code, code, code]);
 
-function chromaticAdaptation({ host, controls, readout }: FigureContext) {
+function chromaticAdaptation({
+  host,
+  controls,
+  readout,
+  measure,
+}: FigureContext) {
   const duration = 20;
   const fieldCode = 150;
   // The two coloured adapters have almost the same relative Y as the gray field (~0.305).
@@ -114,6 +119,11 @@ function chromaticAdaptation({ host, controls, readout }: FigureContext) {
       action.textContent = '开始适应';
       status.textContent = interrupted ? '注视已中断，可重新开始' : '准备就绪';
     }
+    measure(
+      ['适应刺激', adapter.name],
+      ['观察灰码', String(fieldCode)],
+      ['适应时长', duration + ' s'],
+    );
     readout.replaceChildren(
       readoutTable(
         ['刺激', 'sRGB 8-bit'],
@@ -179,7 +189,12 @@ function drawPatchPair(
   });
 }
 
-function simultaneousContrast({ host, controls, readout }: FigureContext) {
+function simultaneousContrast({
+  host,
+  controls,
+  readout,
+  measure,
+}: FigureContext) {
   const reference = 128;
   let match = reference;
   let uniform = false;
@@ -198,6 +213,12 @@ function simultaneousContrast({ host, controls, readout }: FigureContext) {
     '深浅背景上的两块灰色方块',
   );
   const update = () => {
+    measure(
+      ['左块 · 灰码', String(reference)],
+      ['右块 · 灰码', String(match)],
+      ['左块 · Y', decodeTransfer(reference / 255, 'srgb').toFixed(4)],
+      ['右块 · Y', decodeTransfer(match / 255, 'srgb').toFixed(4)],
+    );
     readout.replaceChildren(
       readoutTable(
         ['中心灰块', '8-bit 灰码', '相对 Y'],
@@ -276,7 +297,12 @@ function pqPatchPair(peak: number, gap: number) {
   return { low: patch(highCode - gap), high: patch(highCode) };
 }
 
-function luminanceDiscrimination({ host, controls, readout }: FigureContext) {
+function luminanceDiscrimination({
+  host,
+  controls,
+  readout,
+  measure,
+}: FigureContext) {
   const trials = 6;
   const formatNits = (nits: number) => nits.toFixed(nits < 1 ? 4 : 2);
   let peak = 10000,
@@ -328,6 +354,12 @@ function luminanceDiscrimination({ host, controls, readout }: FigureContext) {
       { name: answered ? darker + '侧' : '暗端', patch: pair.low },
     ];
     const difference = pair.high.nits - pair.low.nits;
+    measure(
+      ['亮端 · 模型 nit', formatNits(pair.high.nits)],
+      ['暗端 · 模型 nit', formatNits(pair.low.nits)],
+      ['PQ 码差', String(gap)],
+      ['SDR 灰码 · 亮 / 暗', pair.high.preview + ' / ' + pair.low.preview],
+    );
     readout.replaceChildren(
       el(
         'p',

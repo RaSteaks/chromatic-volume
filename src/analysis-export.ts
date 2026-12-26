@@ -5,16 +5,26 @@ import {
   displayName,
   toDisplay,
 } from './display';
+import type { PlateSurface } from './plate-source';
+import { csvRecovery } from './csv-recovery';
+import { csvFile, type CsvRow } from './csv';
 import { button, el } from './dom';
 import type { CubeLut } from './lut';
 import { lutNodeReport, lutSampleReport } from './lut-diagnostics';
-import { applyStage, clamp, MAX_ZOOM, type LabState } from './model';
+import { applyStage, clamp, MAX_ZOOM, type LabState, type Vec3 } from './model';
 import type { Overlay } from './overlays';
-import { sampleDifference, type SampleSnapshot } from './sample-analysis';
+import {
+  sampleColorimetry,
+  sampleDifference,
+  type SampleSnapshot,
+} from './sample-analysis';
 import { convertColor, getTarget, type ColorTarget } from './targets';
 import { VolumeView, type VolumeData } from './volume';
 
 interface Experiment extends SampleSnapshot {
+  sourcePositions: Vec3[];
+  targetPositions: Vec3[];
+  dotColors: Vec3[];
   state: LabState;
   lut: CubeLut | null;
   shareUrl: string;
@@ -48,26 +58,27 @@ interface ExportControls {
   stopRotation: () => void;
 }
 
-type Reading = string | number | boolean | null;
-type Row = Record<string, Reading>;
-
 function comparisonModel(state: LabState) {
   // Looks always use a common plot, which suppresses any saved comparison.
   return state.plot === 'native' ? getTarget(state.compare) : undefined;
 }
 
-function sampleRows(experiment: Experiment) {
+function sampleRows(
+  experiment: Experiment,
+  difference: ReturnType<typeof sampleDifference>,
+) {
   const state = experiment.state;
   const target = getTarget(state.target);
   const compare = comparisonModel(state);
   const plot = state.plot !== 'native' ? getTarget(state.plot) : undefined;
   const lut = state.target === 'lut' ? experiment.lut : null;
   const rgb = ['R', 'G', 'B'];
+  const axes = ['x', 'y', 'z'];
 
   // Keep the original lattice IDs and values, including out-of-domain points.
   // Visibility and model validity are independent, machine-readable flags.
   return experiment.samples.map((sample, i) => {
-    const row: Row = {
+    const row: CsvRow = {
       sample: i + 1,
       selected: i === experiment.selectedPoint,
       pinned: i + 1 === state.pinned,
@@ -77,6 +88,8 @@ function sampleRows(experiment: Experiment) {
       plot: state.plot,
       [target ? 'morph' : 'strength']: state.strength,
       display: displayGamut,
+      dot_color_source: !target && state.preserve ? 'input' : 'output',
+      dot_shading: state.flatColors ? 'flat' : 'shaded',
       outside_display: experiment.outsideDisplay[i],
       outside_hdr_domain: experiment.outsideAppearanceDomain[i] ?? null,
       conversion_loss: experiment.conversionLoss[i] ?? null,
@@ -123,39 +136,67 @@ function sampleRows(experiment: Experiment) {
         convertColor(sample, plot, state.source),
         plot.channels,
       );
-      const endpoint = target
-        ? convertColor(experiment.targetCoordinates[i], plot, target.id)
-        : convertColor(experiment.outputColors[i], plot);
+      // LUT mixing happens in XYZ. Match the drawing path exactly, including
+      // for a nonzero black level and a partial-strength LUT.
+      let endpoint: Vec3;
+      if (target)
+        endpoint = convertColor(
+          experiment.targetCoordinates[i],
+          plot,
+          target.id,
+        );
+      else if (lut)
+        endpoint = convertColor(experiment.outputXyz[i], plot, 'xyz-d65');
+      else endpoint = convertColor(experiment.outputColors[i], plot);
       add('plot_endpoint', endpoint, plot.channels);
     }
+    // These are actual pre-camera plotting positions, not tristimulus values.
+    // A morph frame may have no scientific coordinate system of its own.
+    add('left_position', experiment.sourcePositions[i], axes);
+    add('right_position', experiment.targetPositions[i], axes);
     add('output_srgb', experiment.outputColors[i]);
+    const measurement = sampleColorimetry(
+      experiment.sourceXyz[i],
+      experiment.outputXyz[i],
+    );
+    for (const [prefix, stimulus] of [
+      ['source', measurement.input],
+      ['output', measurement.output!],
+    ] as const) {
+      add(`${prefix}_xyz_d65`, stimulus.xyz, ['X', 'Y', 'Z']);
+      row[`${prefix}_chromaticity`] = stimulus.status;
+      row[`${prefix}_xy_d65_x`] = stimulus.xy?.[0] ?? null;
+      row[`${prefix}_xy_d65_y`] = stimulus.xy?.[1] ?? null;
+      row[`${prefix}_u_prime`] = stimulus.uv?.[0] ?? null;
+      row[`${prefix}_v_prime`] = stimulus.uv?.[1] ?? null;
+    }
+    row.delta_uv_prime = measurement.deltaUv;
+    if (difference) {
+      const pair = i === experiment.selectedPoint ? difference : null;
+      row.ab_input_delta_e_00 = pair?.input?.deltaE2000 ?? null;
+      row.ab_input_delta_e_ok = pair?.input?.deltaEOK ?? null;
+      row.ab_output_delta_e_00 = pair?.output?.deltaE2000 ?? null;
+      row.ab_output_delta_e_ok = pair?.output?.deltaEOK ?? null;
+    }
     add('display_unclipped', toDisplay(experiment.outputColors[i]));
     add('display_8bit', displayChannels(experiment.outputColors[i]));
+    add('right_dot_8bit', displayChannels(experiment.dotColors[i]));
     return row;
   });
 }
 
-function csvCell(value: Reading) {
-  if (value === null) return '';
-  const text = String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
 function experimentFile(experiment: Experiment, format: 'csv' | 'json') {
-  const rows = sampleRows(experiment);
+  const difference = sampleDifference(
+    experiment.state,
+    experiment.selectedPoint,
+    experiment,
+  );
+  const rows = sampleRows(experiment, difference);
   if (format === 'csv') {
-    const columns = Object.keys(rows[0]);
-    const lines = [
-      [...columns, 'replay_url'].map(csvCell).join(','),
-      ...rows.map((row, i) =>
-        [...columns.map((key) => row[key]), i === 0 ? experiment.shareUrl : '']
-          .map(csvCell)
-          .join(','),
-      ),
-    ];
-    return new Blob(['\uFEFF', lines.join('\r\n')], {
-      type: 'text/csv;charset=utf-8',
+    rows.forEach((row, i) => {
+      row.replay_url = i === 0 ? experiment.shareUrl : '';
     });
+    return csvFile(rows);
   }
 
   const lut = experiment.state.target === 'lut' ? experiment.lut : null;
@@ -173,12 +214,7 @@ function experimentFile(experiment: Experiment, format: 'csv' | 'json') {
         show ? [i + 1] : [],
       ),
       domainClipped: experiment.domainClipped,
-      difference: sampleDifference(
-        experiment.state,
-        experiment.selectedPoint,
-        experiment.sourceColors,
-        experiment.outputColors,
-      ),
+      difference,
     },
     lut: lut && {
       name: lut.name,
@@ -200,13 +236,13 @@ function comparisonImage(
   controls: ExportControls,
   experiment: Experiment,
   plot: ExportPlot,
+  createSurface: PlateSurface = (width, height) =>
+    el('canvas', { width, height }),
 ) {
   const state = experiment.state;
   const source = getTarget(state.source)!;
   const target = getTarget(state.target);
-  const canvas = document.createElement('canvas');
-  canvas.width = 1600;
-  canvas.height = 900;
+  const canvas = createSurface(1600, 900);
   const ctx = canvas.getContext('2d', canvasSettings)!;
   ctx.fillStyle = '#161616';
   ctx.fillRect(0, 0, 1600, 900);
@@ -237,9 +273,7 @@ function comparisonImage(
   // the live canvas height, so copying its bitmap would also copy its crop.
   const camera = { ...state };
   const panels = plot.data.map(() => {
-    const surface = document.createElement('canvas');
-    surface.width = 740;
-    surface.height = 640;
+    const surface = createSurface(740, 640);
     return new VolumeView(surface, camera);
   });
   const omitted = experiment.samples.length - plot.count;
@@ -356,12 +390,13 @@ export function analysisDownloads(controls: ExportControls) {
         {},
         image
           ? '对比图已生成。如果下载未开始，可重试下载或独立打开后导出。导入的 LUT 文件需要重新选择。'
-          : `已导出全部 ${experiment.samples.length} 点。visible 标记筛选结果，空值表示未定义或不适用。`,
+          : `已生成全部 ${experiment.samples.length} 点的数据。visible 标记筛选结果，空值表示未定义或不适用。`,
         !image && experiment.state.target === 'lut'
           ? '复现时请重选原 LUT。'
           : '',
       ),
       download,
+      ...(format === 'csv' ? [csvRecovery(file)] : []),
       el(
         'a',
         {
@@ -443,7 +478,7 @@ export function analysisDownloads(controls: ExportControls) {
       copyStatus.textContent = '';
       dialog.showModal();
     },
-    { class: 'button subtle', icon: 'download' },
+    { class: 'button subtle export-trigger', icon: 'download' },
   );
   dialog.append(
     el(
@@ -476,5 +511,18 @@ export function analysisDownloads(controls: ExportControls) {
     linkField,
     copyStatus,
   );
-  return { trigger, dialog, feedback, exportImage };
+  function plateImage(surface: PlateSurface) {
+    const experiment = controls.snapshot();
+    if (!experiment.outputColors.length) {
+      controls.notify('请先载入 LUT 并指定输入与输出。');
+      return;
+    }
+    const plot = controls.exportPlotData();
+    if (!plot.count) {
+      controls.notify('没有符合当前筛选与导出范围的样本。');
+      return;
+    }
+    return comparisonImage(controls, experiment, plot, surface);
+  }
+  return { trigger, dialog, feedback, exportImage, plateImage };
 }

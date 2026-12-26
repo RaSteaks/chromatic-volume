@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   clipToDisplay,
   cssColor,
+  displayChannels,
   fromDisplay,
   inDisplay,
   toDisplay,
@@ -52,6 +53,29 @@ describe('display conversion', () => {
     const p3Red = new Color('p3', [1, 0, 0]).to('srgb').coords as Vec3;
     expect(cssColor(p3Red, 'p3')).toBe('color(display-p3 1 0 0)');
     expect(cssColor([1, 1, 1], 'p3')).toBe('color(display-p3 1 1 1)');
+  });
+  it('rounds exact and round-tripped half codes upward without modifying raw values', () => {
+    const near: Vec3 = [0.5 - 3e-13, 0.5, 0.5 + 3e-13];
+    expect(displayChannels(near, 'srgb')).toEqual([128, 128, 128]);
+    expect(toDisplay(near, 'srgb')[0]).toBeLessThan(0.5);
+    expect(displayChannels([0.5 - 1e-10, 0.5 + 1e-10, 0.1], 'srgb')).toEqual([
+      127, 128, 26,
+    ]);
+    for (const gamut of ['srgb', 'p3'] as const) {
+      for (const space of ['oklab', 'oklch', 'jzazbz']) {
+        for (const rgb of [
+          [0, 0.5, 0],
+          [0.5, 1, 0.5],
+          [1, 0.5, 0.5],
+        ] as Vec3[]) {
+          const roundTrip = new Color(gamut, rgb).to(space).to('srgb')
+            .coords as Vec3;
+          expect(displayChannels(roundTrip, gamut)).toEqual(
+            rgb.map((v) => Math.round(v * 255)),
+          );
+        }
+      }
+    }
   });
   it('puts alpha inside the colour syntax of either display space', () => {
     expect(cssColor([1, 0.5, 0], 'srgb', 0.55)).toBe('rgb(255 128 0 / 0.55)');

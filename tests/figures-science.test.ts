@@ -1,19 +1,32 @@
 import Color from 'colorjs.io';
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import '../src/targets';
 import reference from './reference/figures.json' with { type: 'json' };
 import tm30 from '../src/data/tm30.json' with { type: 'json' };
 import { fitCameraSensitivity, tm30Vectors } from '../src/figures/spectrum';
+import { gamutPrimaries } from '../src/figures/chromaticity';
+import { curveTrace, toneCurves, transferCurves } from '../src/figures/curves';
 import type { Vec3 } from '../src/model';
 import { simulateBayer } from '../src/science/bayer';
-import { outsideVisibleStimulus } from '../src/science/chromaticity';
+import {
+  compareGamuts,
+  outsideVisibleStimulus,
+  visibleRegion,
+  locus,
+  type XY,
+} from '../src/science/chromaticity';
 import { gamutCompress, RGC } from '../src/science/gamut-compress';
-import { D65, xyzToXy } from '../src/science/linear';
+import { D65, D65_XY, xyzToXy } from '../src/science/linear';
 import { codeValue } from '../src/figures/plot';
 import {
   blackbodyXy,
+  blackbodyPeakNm,
+  blackbodySpd,
+  chromaticityDistance,
   CAMERAS,
   CMF,
+  OBSERVER_1931,
   cctDuv,
   daylightXy,
   D65_SPD,
@@ -28,6 +41,7 @@ import {
   WAVELENGTHS,
   uvToXy,
   xyToUv,
+  xyToUvPrime,
 } from '../src/science/spectral';
 import { aces2, aces2OutputFromAP0, aces2Srgb } from '../src/science/aces2';
 import aces2Reference from './reference/aces2.json' with { type: 'json' };
@@ -131,6 +145,18 @@ it('anchors TM-30 arrows at the mean CES hue and uses bin centres for local shif
   const arrow = tm30Vectors(hp1)[12];
   close(arrow.test[0], 0.10957549, 1e-6);
   close(arrow.test[1], -1.09604271, 1e-6);
+});
+
+it('matches NumPy camera matrices, fitted CMFs and residuals on both sampling grids', () => {
+  for (const expected of reference.cameraFits) {
+    const fit = fitCameraSensitivity(CAMERAS[expected.name], expected.common);
+    fit.matrix.forEach((row, i) =>
+      row.forEach((value, j) => close(value, expected.matrix[i][j], 1e-9)),
+    );
+    const green = fit.fitted.find((p) => p.nm === 550)!;
+    green.value.forEach((v, i) => close(v, expected.at550[i], 1e-9));
+    close(fit.residual, expected.rms, 1e-9);
+  }
 });
 
 it('fits the published camera samples and uses the same wavelengths for comparisons', () => {
@@ -253,7 +279,94 @@ describe('gamuts and transfer functions', () => {
   });
 });
 
+describe('native primary triangles', () => {
+  it('does not accept negative Z as a rounded spectral primary', () => {
+    // Sample #1587 on the 13³ ProPhoto grid after D50 → D65 adaptation.
+    const stimulus: Vec3 = [
+      0.47350527683653426, 0.3077791640645512, -0.0003418732866285225,
+    ];
+    expect(outsideVisibleStimulus(stimulus)).toBe(true);
+    expect(visibleRegion(xyzToXy(stimulus))).toBe('outside');
+    expect(visibleRegion([0.708, 0.292])).toBe('boundary');
+    expect(visibleRegion(D65_XY)).toBe('inside');
+    for (const point of locus) expect(visibleRegion(point)).not.toBe('outside');
+  });
+  it('agrees with independent Qhull intersections in both planes for every ordered pair', () => {
+    const points = new Map(gamutPrimaries.map((g) => [g.id, g.xy]));
+    expect(reference.gamutComparisons).toHaveLength(points.size ** 2);
+    for (const pair of reference.gamutComparisons) {
+      const a = points.get(pair.selected)!;
+      const b = points.get(pair.reference)!;
+      const xy = compareGamuts(a, b);
+      const uv = compareGamuts(a.map(xyToUvPrime), b.map(xyToUvPrime));
+      close(xy.ratio, pair.xy[0], 1e-9);
+      close(xy.coverage, pair.xy[1], 1e-9);
+      close(uv.ratio, pair.uv[0], 1e-9);
+      close(uv.coverage, pair.uv[1], 1e-9);
+    }
+  });
+
+  it('uses oriented edges, counts a shared edge as zero and retains partial intersections', () => {
+    const triangle: XY[] = [
+      [0, 0],
+      [1, 0],
+      [0, 1],
+    ];
+    const reversed = triangle.slice().reverse();
+    expect(
+      compareGamuts(
+        [
+          [0, 0],
+          [1, 0],
+          [1, -1],
+        ],
+        reversed,
+      ),
+    ).toEqual({ ratio: 1, coverage: 0 });
+    expect(
+      compareGamuts(
+        [
+          [0.5, 0],
+          [1.5, 0],
+          [0.5, 1],
+        ],
+        reversed,
+      ),
+    ).toEqual({ ratio: 1, coverage: 0.25 });
+  });
+});
+
 describe('spectral colorimetry', () => {
+  it('matches all CIE 1931 source rows, their xy locus and the 5 nm integration subset', () => {
+    const source = readFileSync(
+      'scripts/data/cie/CIE_xyz_1931_2deg.csv',
+      'utf8',
+    )
+      .trim()
+      .split(/\r?\n/);
+    expect(source).toHaveLength(471);
+    for (const line of source) {
+      const [nm, x, y, z] = line.split(',').map(Number);
+      const row = nm - OBSERVER_1931.start;
+      expect(OBSERVER_1931.xyz[row]).toEqual([x, y, z]);
+      expect(locus[row]).toEqual(xyzToXy([x, y, z]));
+      const i = WAVELENGTHS.indexOf(nm);
+      if (i >= 0) expect([CMF.x[i], CMF.y[i], CMF.z[i]]).toEqual([x, y, z]);
+    }
+  });
+  it('matches independent Planck peaks, normalized probe values and distances to nominal D65', () => {
+    for (const probe of reference.blackbody.probes) {
+      const spd = blackbodySpd(probe.kelvin);
+      expect(spd[WAVELENGTHS.indexOf(560)]).toBe(1);
+      close(spd[WAVELENGTHS.indexOf(610)], probe.s610, 1e-12);
+      close(blackbodyPeakNm(probe.kelvin), probe.peakNm, 0.0001);
+      close(
+        chromaticityDistance(blackbodyXy(probe.kelvin), D65_XY),
+        probe.distanceD65,
+        1e-9,
+      );
+    }
+  });
   it('D65 SPD integrates to the D65 chromaticity', () => {
     const xy = xyzToXy(emissionToXYZ(D65_SPD));
     close(xy[0], reference.d65xy[0], 1e-9);
@@ -591,5 +704,33 @@ describe('code values', () => {
     expect(codeValue(1, 8, 'legal')).toBe(235);
     expect(codeValue(0.5, 8, 'full')).toBe(128);
     expect(codeValue(1.2, 10, 'legal')).toBe(1023);
+  });
+});
+
+describe('exposure traces', () => {
+  it('draws the zero slope of the clipped white plateau at +2.50 EV', () => {
+    const clip = toneCurves.find((curve) => curve.id === 'clip')!;
+    const trace = curveTrace(clip, [-8, 8], (ev) => 0.18 * 2 ** ev);
+    expect(trace.slope.solid.find(([ev]) => ev === 2.5)).toEqual([2.5, 0]);
+    expect(trace.samples.find((p) => p.ev === 2.5)).toMatchObject({
+      signal: expect.closeTo(1, 12),
+      slope: 0,
+    });
+    expect(trace.peak.ev).toBe(2.46);
+  });
+  it('includes every editable sample in its plotted paths and shares both ends of each nominal transition', () => {
+    for (const curve of transferCurves) {
+      const trace = curveTrace(curve, [-10, 10], (ev) => 2 ** ev);
+      expect(trace.samples).toHaveLength(401);
+      for (const axis of ['signal', 'slope'] as const) {
+        const path = trace[axis];
+        expect(path.solid.at(-1)).toEqual(path.dashed[0]);
+        expect(path.dashed[0][0]).toBe(curve.extrapolateAfter);
+        const vertices = new Map([...path.solid, ...path.dashed]);
+        for (const sample of trace.samples) {
+          expect(vertices.get(sample.ev)).toBe(sample[axis]);
+        }
+      }
+    }
   });
 });

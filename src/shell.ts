@@ -1,5 +1,6 @@
-import { displayOverride } from './display';
+import { displayName, displayOverride } from './display';
 import { button, el, icon } from './dom';
+import { presentationControls, presenting } from './presentation';
 import { currentTopic, topics, type Topic } from './topics';
 
 /**
@@ -172,6 +173,7 @@ export function figureHref(id: string, topic?: Topic) {
   // Carry the requested gamut even when this device needs to fall back to sRGB.
   // Automatic display selection and workbench-only settings stay local.
   if (displayOverride) params.set('display', displayOverride);
+  if (presenting()) params.set('mode', 'present');
   return `/?${params}`;
 }
 export function pushFigureHistory(id: string) {
@@ -244,7 +246,10 @@ function topicPicker(currentFigure: () => string | null) {
     dialog.showModal();
     dialog.scrollTop = 0;
   }
-  const trigger = button('专题', showTopics, { class: 'topic-trigger' });
+  const trigger = button('专题', showTopics, {
+    class: 'topic-trigger',
+    icon: 'book',
+  });
   trigger.setAttribute('aria-haspopup', 'dialog');
   trigger.setAttribute('aria-label', '专题实验');
   trigger.append(el('span', {}, '实验'), icon('down'));
@@ -327,17 +332,85 @@ function topicGuide(
   };
 }
 
+/** The display space describes the drawing buffer, never the monitor's calibration. */
+function displayInfo() {
+  const dialog = el('dialog', {
+    class: 'display-dialog',
+    'aria-labelledby': 'display-title',
+  });
+  dialog.append(
+    el(
+      'div',
+      { class: 'topic-header' },
+      el('h2', { id: 'display-title' }, '画布色彩管理'),
+      button('关闭', () => dialog.close(), {
+        class: 'icon-button',
+        icon: 'close',
+        iconOnly: true,
+      }),
+    ),
+    el('p', { class: 'display-space' }, icon('screen'), displayName),
+    el(
+      'p',
+      {},
+      displayOverride === 'p3' && displayName === 'sRGB'
+        ? '当前浏览器无法同时绘制 Display P3 画布和色样，已回退到 sRGB。'
+        : '画布与界面色样使用同一显示色域。网页无法测量显示器的实际色域、白点或峰值亮度。',
+    ),
+    el(
+      'p',
+      {},
+      '三维图保留原始坐标，着色时才裁剪显示范围外的通道。光谱和色度图中的单色光按显示色域近似，颜色处理方式见各图的来源与近似。',
+    ),
+    el(
+      'p',
+      {},
+      'HDR 读数来自模型。请勿将屏幕上的相对亮度预览作为绝对亮度测量。',
+    ),
+  );
+  const trigger = button(displayName, () => dialog.showModal(), {
+    class: 'display-trigger',
+    icon: 'screen',
+  });
+  trigger.title = '画布色彩管理';
+  trigger.setAttribute('aria-label', `画布色彩管理 · ${displayName}`);
+  trigger.setAttribute('aria-haspopup', 'dialog');
+  return { dialog, trigger };
+}
+
 /** Keep the task outside the sticky navigation to leave room on short screens. */
 function stageNav(
   current: StageId,
+  list: HTMLElement,
   mobile: HTMLSelectElement,
+  mode: HTMLButtonElement,
   currentFigure: () => string | null,
   topic?: Topic,
 ) {
   const picker = topicPicker(currentFigure);
+  const display = displayInfo();
+  const sidebar = button(
+    '收起图例列表',
+    () => {
+      const collapsed = list.toggleAttribute('hidden');
+      sidebar.setAttribute('aria-expanded', String(!collapsed));
+      sidebar.title = collapsed ? '展开图例列表' : '收起图例列表';
+      sidebar.setAttribute('aria-label', sidebar.title);
+    },
+    { class: 'icon-button sidebar-button', icon: 'sidebar', iconOnly: true },
+  );
+  sidebar.setAttribute('aria-expanded', 'true');
+  sidebar.setAttribute('aria-controls', list.id);
   const bar = el(
     'nav',
     { class: 'stage-nav', 'aria-label': '制作流程' },
+    el(
+      'div',
+      { class: 'instrument-name' },
+      el('img', { src: '/volume-mark.svg', width: 28, height: 28, alt: '' }),
+      'Chromatic Volume',
+      sidebar,
+    ),
     ...stages.flatMap((stage, index) => [
       index
         ? el('span', { class: 'stage-arrow', 'aria-hidden': 'true' }, '→')
@@ -350,14 +423,17 @@ function stageNav(
           'data-stage': stage.id,
           ...(stage.id === current ? { 'aria-current': 'page' } : {}),
         },
+        icon(stage.id),
         stage.name,
       ),
     ]),
     el('label', { class: 'figure-picker' }, '图例', icon('down'), mobile),
+    display.trigger,
+    mode,
     picker.trigger,
   );
   const fragment = document.createDocumentFragment();
-  fragment.append(bar, picker.dialog);
+  fragment.append(bar, picker.dialog, display.dialog);
   return fragment;
 }
 
@@ -371,13 +447,18 @@ export function figureNav(
   onSelect: (id: string) => void,
 ) {
   const groups = stageOf(stage).groups;
+  const presentation = presentationControls();
   // Guided steps can cross stages and renderer modules. Plain links keep
   // back/forward and direct links on the same figure and instructions.
   let guide = currentTopic();
   let current: string | null = null;
   const list = el(
     'nav',
-    { class: 'figure-list', 'aria-label': `${stageOf(stage).name}图例` },
+    {
+      class: 'figure-list',
+      id: 'figure-list',
+      'aria-label': `${stageOf(stage).name}图例`,
+    },
     ...groups.map((group) =>
       el(
         'div',
@@ -391,7 +472,8 @@ export function figureNav(
               class: 'figure-link',
               'data-figure': entry.id,
             },
-            entry.title,
+            icon(entry.module),
+            el('span', {}, entry.title),
           );
           link.addEventListener('click', (event) => {
             if (guide || !local(entry) || event.metaKey || event.ctrlKey)
@@ -435,7 +517,14 @@ export function figureNav(
     // An in-place selection from the readout should reveal the new figure's title.
     window.scrollTo(0, 0);
   });
-  const header = stageNav(stage, mobile, () => current, guide?.topic);
+  const header = stageNav(
+    stage,
+    list,
+    mobile,
+    presentation.switchMode,
+    () => current,
+    guide?.topic,
+  );
   let instructions =
     guide && topicGuide(guide.topic, guide.index, onSelect, exitTopic);
   if (instructions) header.append(instructions.element);
@@ -460,6 +549,7 @@ export function figureNav(
   return {
     header,
     list,
+    presentation,
     /** Mark the current figure; null when the workbench shows a custom setup. */
     mark(id: string | null) {
       current = id;

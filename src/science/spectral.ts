@@ -52,6 +52,11 @@ export function blackbodySpd(temperature: number, normalizeAt = 560): Spectrum {
   const reference = planck(normalizeAt, temperature);
   return WAVELENGTHS.map((w) => planck(w, temperature) / reference);
 }
+/** Peak per unit wavelength. The positive root of 5(1−exp(−x)) = x
+ * uses the same c₂ as the curve, including the CIE rounding convention. */
+export function blackbodyPeakNm(temperature: number) {
+  return (C2 * 1e9) / (4.965114231744276 * temperature);
+}
 // The plotted SPD has a shorter wavelength span. CCT becomes especially
 // sensitive to the blue tail at high temperatures, so integrate the complete
 // observer here. The wavelength-only factors include the CIE 1960 u, v
@@ -94,6 +99,13 @@ export function blackbodyXy(temperature: number): [number, number] {
   const p = planckUv(1e6 / temperature);
   return uvToXy([p.u, p.v]);
 }
+let planckian: [number, number][] | undefined;
+/** A common drawing path for the two diagrams. Numerical readings always
+ * integrate the requested temperature, independently of these vertices. */
+export const planckianLocus = () =>
+  (planckian ??= Array.from({ length: 120 }, (_, i) =>
+    blackbodyXy(1000 * 100 ** (i / 119)),
+  ));
 /** CIE daylight locus, 4000 K – 25000 K. */
 export function daylightXy(temperature: number): [number, number] {
   const t = temperature;
@@ -120,6 +132,13 @@ export function uvPrimeToXy([u, v]: [number, number]): [number, number] {
 export function xyToUvPrime(xy: [number, number]): [number, number] {
   const [u, v] = xyToUv(xy);
   return [u, 1.5 * v];
+}
+/** CIE 1976 chromaticity distance. Unlike signed Duv, both points are
+ * specified by the caller and neither needs to lie on the Planckian locus. */
+export function chromaticityDistance(a: [number, number], b: [number, number]) {
+  const p = xyToUvPrime(a);
+  const q = xyToUvPrime(b);
+  return Math.hypot(p[0] - q[0], p[1] - q[1]);
 }
 /** Iso-temperature line through the Planckian locus, ±Duv in CIE 1960 uv. */
 export function isotherm(

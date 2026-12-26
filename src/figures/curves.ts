@@ -1,6 +1,7 @@
 import { decodeCamera, encodeCamera } from '../camera-transfers';
 import { encodeTransfer } from '../color-management';
-import { el, slider, toggle } from '../dom';
+import type { Reading } from '../presentation';
+import { button, el, slider, toggle } from '../dom';
 import { aces2Srgb } from '../science/aces2';
 import { agx, hable, reinhard } from '../science/tonemap';
 import {
@@ -13,6 +14,7 @@ import {
 import type { FigureContext, FigureDef, FigureGroup } from './page';
 import {
   axes,
+  chartFont,
   codeRanges,
   codeSpan,
   codeValue,
@@ -25,13 +27,13 @@ import {
   labelFont,
   playback,
   polyline,
-  probe,
+  axisProbe,
   rangeLabel,
   readoutTable,
   segmented,
+  select,
   SERIES,
   step,
-  stepNote,
   ticks,
   type CodeRange,
   type Frame,
@@ -54,6 +56,7 @@ function marker(
   x: number,
   text: string,
 ) {
+  if (x < f.x[0] || x > f.x[1]) return;
   ctx.save();
   ctx.strokeStyle = '#ffffff50';
   ctx.setLineDash([3, 4]);
@@ -62,33 +65,99 @@ function marker(
   ctx.lineTo(f.sx(x), f.top + f.height);
   ctx.stroke();
   ctx.restore();
-  // Put the grey and white labels on opposite sides of their nearby markers.
+  // Keep both reference labels outside the data, including where extrapolated
+  // transfer curves pass through the top of a narrow chart.
+  const size = chartFont(f.width, 11);
+  ctx.save();
+  ctx.font = labelFont(size);
+  const required = ctx.measureText(text).width + 5;
+  ctx.restore();
+  const px = f.sx(x);
+  // Keep the grey and white labels on opposite sides of their lines.
+  const before =
+    px + required > f.left + f.width || (x < 0 && px - required >= f.left);
   label(
     ctx,
     text,
-    f.sx(x) + (x < 0 ? -4 : 4),
-    f.top + 12,
+    px + (before ? -4 : 4),
+    f.top - 12,
     INK.text,
-    x < 0 ? 'right' : 'left',
-    11,
+    before ? 'right' : 'left',
+    size,
   );
 }
 interface Summary<C extends Curve> {
   title: string;
   head: string[];
-  row: (curve: C, code: (signal: number) => number) => string[];
+  row: (curve: C, code: (signal: number) => number, peakEv: number) => string[];
   note?: (curves: C[], code: (signal: number) => number) => string;
 }
 const BITS = 10;
-/** Signal change per stop, central difference. */
-const slopeAt = (value: (stops: number) => number, stops: number) =>
-  (value(stops + 0.01) - value(stops - 0.01)) / 0.02;
+const gridPerEV = 100;
+const cursorStride = 5;
+const exposureStep = cursorStride / gridPerEV;
+type Plane = 'signal' | 'slope';
+
+/** Hundredth-stop indices make every selectable EV an exact plot vertex.
+ * The same samples also drive the live values, strip, peak search and CSV.
+ * Only a non-grid nominal boundary is inserted in the display paths. */
+export function curveTrace(
+  curve: Curve,
+  range: [number, number],
+  linear: (ev: number) => number,
+) {
+  const signal = (ev: number) => curve.value(linear(ev));
+  const measure = (ev: number) => ({
+    ev,
+    signal: signal(ev),
+    slope: (signal(ev + 0.01) - signal(ev - 0.01)) / 0.02,
+    extrapolated:
+      curve.extrapolateAfter !== undefined && ev > curve.extrapolateAfter,
+  });
+  const steps = (range[1] - range[0]) * gridPerEV;
+  const points = Array.from({ length: steps + 1 }, (_, i) =>
+    measure((range[0] * gridPerEV + i) / gridPerEV),
+  );
+  const samples = points.filter((_, i) => i % cursorStride === 0);
+  const end = curve.extrapolateAfter;
+  const drawn = points.slice();
+  if (end !== undefined && end > range[0] && end < range[1]) {
+    const index = drawn.findIndex((p) => p.ev >= end);
+    if (drawn[index].ev !== end) drawn.splice(index, 0, measure(end));
+  }
+  const peak = drawn.reduce((a, b) => (a.slope >= b.slope ? a : b));
+  const minSlope = Math.min(...drawn.map((p) => p.slope));
+  const path = (plane: Plane) => {
+    const vertices = drawn.map((point): [number, number] => [
+      point.ev,
+      point[plane],
+    ]);
+    const split = drawn.findIndex((p) => p.extrapolated);
+    if (split < 0) return { solid: vertices, dashed: [] };
+    return {
+      solid: vertices.slice(0, split),
+      dashed: vertices.slice(Math.max(0, split - 1)),
+    };
+  };
+  return {
+    samples,
+    points,
+    peak,
+    minSlope,
+    peakInDomain: Math.max(
+      ...drawn.filter((p) => !p.extrapolated).map((p) => p.slope),
+    ),
+    signal: path('signal'),
+    slope: path('slope'),
+  };
+}
 
 function curveFigure<C extends Curve>(options: {
   curves: C[];
   x: [number, number];
   /** Exposure in stops → linear value fed to each curve. */
   linear: (stops: number) => number;
+  evReference: 'scene_gray_0.18' | 'reference_white';
   xLabel: string;
   yLabel: string;
   signalTop?: number;
@@ -99,60 +168,137 @@ function curveFigure<C extends Curve>(options: {
   /** Null omits the extra line. An empty string reserves it outside its valid domain. */
   extra?: (curve: C, stops: number, range: CodeRange) => string | null;
 }) {
-  return ({ host, controls, readout }: FigureContext) => {
+  return ({
+    host,
+    controls,
+    readout,
+    measure,
+    describePlate,
+    provideCsv,
+  }: FigureContext) => {
     const visible = new Set(options.curves.map((c) => c.id));
-    let exposure = options.initial;
+    const sampleIndex = (ev: number) =>
+      Math.round((ev - options.x[0]) / exposureStep);
+    let index = sampleIndex(options.initial);
+    const signalTop = options.signalTop ?? 1.05;
     let range: CodeRange = 'full';
-    let view: 'signal' | 'slope' = 'signal';
-    let lastFrame: Frame | null = null;
+    let view: Plane = 'signal';
+    let nominal = false;
+    let focus = '';
+    let anchor: number | null = null;
+    let windowEV: [number, number] | null = null;
+    const difference = el('div', {
+      class: 'curve-difference readout-list',
+      hidden: true,
+    });
+    let lastFrame: Frame | undefined;
     const table = el('div', { class: 'curve-table' });
     const summary = el('div', { class: 'readout-list' });
-    readout.append(table, summary);
+    readout.append(table, difference, summary);
     const exposureLabel = el('strong', {});
     const rangeHeading = el('span', { class: 'curve-head' });
-    const rows = options.curves.map((curve) => {
+    const rows = options.curves.map((curve, i) => {
+      const symbol = ['●', '▲', '■', '◆', '✚', '✕', '▼', '⬟'][i];
       const value = el('code', {});
       const detail = document.createTextNode('');
       const extra = el('span', { class: 'curve-extra', hidden: true });
       const element = el(
         'span',
         {},
-        el('i', { style: `background:${curve.color}` }),
+        el('i', {
+          style: `color:${curve.color}`,
+          'data-symbol': symbol,
+          'aria-hidden': 'true',
+        }),
         curve.name,
         value,
         el('small', {}, detail, ' ', extra),
       );
-      return { curve, value, detail, extra, element };
+      const trace = curveTrace(curve, options.x, options.linear);
+      const strip = options.strips
+        ? trace.points.map((p) => css([p.signal, p.signal, p.signal]))
+        : [];
+      const key = button(
+        symbol + ' ' + curve.name,
+        () => {
+          focus = focus === curve.id ? '' : curve.id;
+          highlight.querySelector('select')!.value = focus;
+          update();
+        },
+        { class: 'legend-key' },
+      );
+      key.style.setProperty('--curve', curve.color);
+      return {
+        curve,
+        value,
+        detail,
+        extra,
+        element,
+        trace,
+        strip,
+        symbol,
+        key,
+      };
     });
-    const sample = (c: Curve, stops: number) => c.value(options.linear(stops));
-    const slope = (c: Curve, stops: number) =>
-      slopeAt((x) => sample(c, x), stops);
-    const xs = Array.from(
-      { length: 400 },
-      (_, i) => options.x[0] + ((options.x[1] - options.x[0]) * i) / 399,
-    );
+    const visibleRows = () => rows.filter((row) => visible.has(row.curve.id));
+    const exposure = () => rows[0].trace.samples[index].ev;
+    const anchorEV = () =>
+      anchor === null ? null : rows[0].trace.samples[anchor].ev;
+    const xWindow = () => windowEV ?? options.x;
+    const domain = () => {
+      const items = [
+        xWindow().join(' 至 ') + ' EV',
+        view === 'slope' ? '信号 / 档' : '编码信号',
+        rangeLabel(BITS, range),
+      ];
+      if (!options.strips) items.push(nominal ? '仅标称段' : '含外推');
+      return items.join(' · ');
+    };
+    // Zoom holds still while the pointer moves. Only crossing a boundary
+    // with the slider or keyboard pans to the next four-stop window.
+    function zoomToCursor() {
+      const left = Math.max(
+        options.x[0],
+        Math.min(options.x[1] - 4, Math.round(exposure() * 2) / 2 - 2),
+      );
+      windowEV = [left, left + 4];
+    }
     const plot = createCanvas(
       host,
       (ctx, width, height) => {
-        const shown = options.curves.filter((c) => visible.has(c.id));
+        // Paint the focused curve last so a crossing cannot obscure it.
+        const shown = visibleRows();
+        const drawingOrder = focus
+          ? [
+              ...shown.filter((r) => r.curve.id !== focus),
+              ...shown.filter((r) => r.curve.id === focus),
+            ]
+          : shown;
+        const xRange = xWindow();
         const stripHeight = options.strips ? 14 : 0;
         const stripBlock = options.strips
           ? shown.length * (stripHeight + 4) + 10
           : 0;
-        const y = (c: Curve, x: number) =>
-          view === 'signal' ? sample(c, x) : slope(c, x);
         const top =
           view === 'signal'
-            ? (options.signalTop ?? 1.05)
+            ? nominal
+              ? 1.05
+              : signalTop
             : Math.max(
                 0.1,
-                ...shown.flatMap((c) => xs.map((x) => slope(c, x))),
+                ...shown.map(({ trace }) =>
+                  nominal ? trace.peakInDomain : trace.peak.slope,
+                ),
               ) * 1.1;
-        let left = 56;
+        const bottom =
+          view === 'signal'
+            ? 0
+            : Math.min(0, ...shown.map((row) => row.trace.minSlope));
+        let left = chartFont(width) > 12 ? 70 : 56;
         if (options.strips) {
           ctx.save();
           ctx.font = labelFont(11);
-          for (const curve of shown) {
+          for (const { curve } of shown) {
             left = Math.max(
               left,
               Math.ceil(ctx.measureText(curve.name).width) + 12,
@@ -160,22 +306,25 @@ function curveFigure<C extends Curve>(options: {
           }
           ctx.restore();
         }
-        const f = frame(width, height - stripBlock, options.x, [0, top], {
+        const f = frame(width, height - stripBlock, xRange, [bottom, top], {
           left,
           right: 20,
           top: 24,
           bottom: 46,
         });
-        lastFrame = f;
+        if (ctx.canvas === plot.canvas) lastFrame = f;
         let yStep = top > 0.5 ? 0.1 : 0.05;
         if (view === 'signal' && top > 1.1) yStep = 0.2;
         if (view === 'slope' && top > 2) yStep = Math.ceil(top / 10);
         // Keep every one-stop gridline even when only alternate labels fit.
         const compactTicks = f.sx(1) - f.sx(0) < 24;
         axes(ctx, f, {
-          xTicks: ticks(options.x[0], options.x[1], 1),
-          yTicks: ticks(0, top, yStep),
+          xTicks: ticks(...xRange, windowEV ? 0.5 : 1),
+          yTicks: ticks(bottom, top, yStep),
           xLabel: options.xLabel,
+          shortXLabel: options.strips
+            ? '相对中灰的场景曝光 / EV'
+            : '相对各自参考白 / EV',
           yLabel: view === 'signal' ? options.yLabel : '斜率（信号 / 档）',
           xFormat: (v) => {
             if (compactTicks && v % 2 !== 0) return '';
@@ -184,64 +333,144 @@ function curveFigure<C extends Curve>(options: {
           yFormat: (v) => v.toFixed(view === 'signal' ? 1 : 2),
         });
         for (const [x, text] of options.markers) marker(ctx, f, x, text);
-        for (const c of shown) {
-          const end = c.extrapolateAfter;
-          const crossesPeak = end !== undefined && end < options.x[1];
-          // Include the exact boundary in both strokes, even between samples.
-          const solid = crossesPeak ? [...xs.filter((x) => x < end), end] : xs;
+        for (const { curve, trace, symbol } of drawingOrder) {
+          const path = trace[view];
+          const active = curve.id === focus;
+          ctx.save();
+          if (focus && !active) ctx.globalAlpha = 0.52;
           polyline(
             ctx,
             f,
-            solid.map((x) => [x, y(c, x)]),
-            c.color,
-            2,
-            c.dash ?? [],
+            path.solid,
+            curve.color,
+            active ? 3.2 : 2,
+            curve.dash,
           );
-          if (crossesPeak) {
+          if (!nominal && path.dashed.length)
             polyline(
               ctx,
               f,
-              [end, ...xs.filter((x) => x > end)].map((x) => [x, y(c, x)]),
-              c.color,
-              2,
+              path.dashed,
+              curve.color,
+              active ? 3.2 : 2,
               [5, 4],
             );
+          const point = trace.samples[index];
+          if (
+            !(nominal && point.extrapolated) &&
+            point[view] >= bottom &&
+            point[view] <= top
+          ) {
+            const x = f.sx(point.ev),
+              y = f.sy(point[view]);
+            ctx.font = labelFont(chartFont(width, active ? 17 : 12));
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = INK.canvas;
+            ctx.strokeText(symbol, x, y);
+            ctx.fillStyle = curve.color;
+            ctx.fillText(symbol, x, y);
           }
-          const cursorValue = y(c, exposure);
-          if (cursorValue >= 0 && cursorValue <= top) {
-            ctx.fillStyle = c.color;
-            ctx.beginPath();
-            ctx.arc(f.sx(exposure), f.sy(cursorValue), 3.5, 0, Math.PI * 2);
-            ctx.fill();
-          }
+          ctx.restore();
+        }
+        const anchorStop = anchorEV();
+        if (
+          anchorStop !== null &&
+          anchorStop >= f.x[0] &&
+          anchorStop <= f.x[1]
+        ) {
+          const x = f.sx(anchorStop);
+          ctx.save();
+          ctx.strokeStyle = '#ffdb90';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 4]);
+          ctx.beginPath();
+          ctx.moveTo(x, f.top);
+          ctx.lineTo(x, f.top + f.height);
+          ctx.stroke();
+          label(
+            ctx,
+            'A',
+            x > f.left + f.width - 18 ? x - 15 : x + 4,
+            f.top + 11,
+            '#ffdb90',
+          );
+          ctx.restore();
+        }
+        const active = shown.find((row) => row.curve.id === focus);
+        if (active) {
+          const { curve, trace, symbol } = active;
+          const point = trace.samples[index];
+          const value = point.extrapolated ? ' · 外推' : '';
+          const text = symbol + ' ' + curve.name + value;
+          ctx.save();
+          const size = chartFont(width);
+          ctx.font = labelFont(size);
+          const w = ctx.measureText(text).width + 16;
+          const x =
+            f.left + (exposure() > (f.x[0] + f.x[1]) / 2 ? 6 : f.width - w - 6);
+          const y = f.top + 22;
+          ctx.fillStyle = '#101010ed';
+          ctx.fillRect(x, y, w, size + 10);
+          label(
+            ctx,
+            text,
+            x + 8,
+            y + (size + 10) / 2,
+            curve.color,
+            'left',
+            size,
+          );
+          ctx.restore();
         }
         // One annotated square marks the display-referred grey card. A full
         // vertical marker here would imply the same exposure for every curve.
         if (view === 'signal') {
-          for (const c of shown) {
+          for (const { curve: c } of shown) {
             if (!c.grayCard) continue;
             const x = f.sx(Math.log2(c.grayCard.input));
+            if (x < f.left || x > f.left + f.width) continue;
             const y = f.sy(c.value(c.grayCard.input));
             ctx.strokeStyle = INK.bright;
             ctx.lineWidth = 2;
             ctx.strokeRect(x - 4, y - 4, 8, 8);
-            label(ctx, c.grayCard.label, x - 7, y - 10, INK.bright, 'right');
+            const alignLeft = x < f.left + 65;
+            label(
+              ctx,
+              c.grayCard.label,
+              x + (alignLeft ? 7 : -7),
+              y - 10,
+              INK.bright,
+              alignLeft ? 'left' : 'right',
+            );
           }
         }
         ctx.strokeStyle = INK.bright;
         ctx.beginPath();
-        ctx.moveTo(f.sx(exposure), f.top);
-        ctx.lineTo(f.sx(exposure), f.top + f.height);
+        ctx.moveTo(f.sx(exposure()), f.top);
+        ctx.lineTo(f.sx(exposure()), f.top + f.height);
         ctx.stroke();
         if (options.strips) {
           let y = f.top + f.height + 46;
-          for (const c of shown) {
-            const n = 160;
-            for (let i = 0; i < n; i++) {
-              const x = options.x[0] + ((options.x[1] - options.x[0]) * i) / n;
-              const v = Math.min(Math.max(sample(c, x), 0), 1);
-              ctx.fillStyle = css([v, v, v]);
-              ctx.fillRect(f.sx(x), y, f.width / n + 1, stripHeight);
+          for (const { curve: c, trace, strip } of shown) {
+            // Assign each device pixel to its nearest plotted sample. Rounding
+            // shared edges once avoids the old left-biased 0.1 EV blocks.
+            const scale = ctx.getTransform().a;
+            let start = Math.round(f.left * scale);
+            for (const [i, p] of trace.points.entries()) {
+              const end = Math.round(
+                f.sx(Math.min(xRange[1], p.ev + 0.005)) * scale,
+              );
+              if (end <= start) continue;
+              ctx.fillStyle = strip[i];
+              ctx.fillRect(
+                start / scale,
+                y,
+                (end - start) / scale,
+                stripHeight,
+              );
+              start = end;
             }
             label(
               ctx,
@@ -257,15 +486,105 @@ function curveFigure<C extends Curve>(options: {
         }
         plot.canvas.dataset.curves = String(shown.length);
         plot.canvas.dataset.view = view;
+        plot.canvas.dataset.focus = focus;
+        plot.canvas.setAttribute(
+          'aria-description',
+          domain() + '。方向键每次移动 0.05 EV。',
+        );
       },
-      `${options.yLabel}；指针或方向键移动曝光游标`,
+      `${options.yLabel}曲线取样`,
     );
     const code = (signal: number) => codeValue(signal, BITS, range);
+    function delta(trace: ReturnType<typeof curveTrace>) {
+      if (anchor === null) return null;
+      const a = trace.samples[anchor],
+        b = trace.samples[index];
+      return {
+        ev: b.ev - a.ev,
+        signal: b.signal - a.signal,
+        slope: b.slope - a.slope,
+        code:
+          a.extrapolated || b.extrapolated
+            ? null
+            : code(b.signal) - code(a.signal),
+      };
+    }
+    describePlate(() => ({
+      legend: visibleRows().map(({ symbol, curve }) => ({
+        text: symbol + ' ' + curve.name,
+        color: curve.color,
+      })),
+      notes:
+        domain() +
+        '。' +
+        (anchor === null ? '' : '白色竖线为 B，黄色虚线为 A，差值取 B − A。'),
+    }));
+    const exportButton = provideCsv(
+      '按 0.05 EV 导出已勾选曲线的信号、斜率和 10-bit 码值',
+      () =>
+        visibleRows().flatMap(({ curve, trace }) =>
+          trace.samples.map((point, i) => {
+            const input = options.linear(point.ev);
+            const pair = i === index ? delta(trace) : null;
+            return {
+              curve: curve.name,
+              selected: i === index,
+              ev: point.ev,
+              ev_reference: options.evReference,
+              linear_input: input,
+              pq_cd_m2: curve.id === 'pq' ? input * HDR_REFERENCE_WHITE : null,
+              hlg_scene_light:
+                curve.id === 'hlg' ? input * HLG_REFERENCE_WHITE : null,
+              signal: point.signal,
+              slope_per_ev: point.slope,
+              extrapolated: point.extrapolated,
+              range,
+              code_10bit: point.extrapolated ? null : code(point.signal),
+              code_slope_per_ev: point.extrapolated
+                ? null
+                : point.slope * codeSpan(BITS, range),
+              native_code_10bit:
+                !point.extrapolated && ['slog3', 'logc4'].includes(curve.id)
+                  ? codeValue(point.signal, BITS, 'full')
+                  : null,
+              vertical_axis: view,
+              focused: curve.id === focus,
+              in_view_window:
+                point.ev >= xWindow()[0] && point.ev <= xWindow()[1],
+              nominal_only: nominal,
+              cursor_a: anchor === i,
+              cursor_a_ev: anchorEV(),
+              b_minus_a_ev: pair?.ev ?? null,
+              b_minus_a_signal: pair?.signal ?? null,
+              b_minus_a_slope_per_ev: pair?.slope ?? null,
+              b_minus_a_code_10bit: pair?.code ?? null,
+            };
+          }),
+        ),
+      () => play.pause(),
+    );
     // Codes, slope peaks and headroom depend on the visible curves and the
     // code range, not on the cursor: recompute them only when those change.
     const updateSummary = () => {
-      const shown = rows.filter((row) => visible.has(row.curve.id));
-      rangeHeading.textContent = `码值 ${rangeLabel(BITS, range)}`;
+      const shown = visibleRows();
+      if (!visible.has(focus)) focus = '';
+      const picker = highlight.querySelector('select')!;
+      picker.value = focus;
+      for (const option of picker.options)
+        option.disabled = !!option.value && !visible.has(option.value);
+      picker.disabled = !shown.length;
+      if (families) {
+        const choice = groups.find(
+          (group) =>
+            group.ids.length === visible.size &&
+            group.ids.every((id) => visible.has(id)),
+        );
+        families.querySelector('select')!.value = choice?.id ?? 'custom';
+      }
+      for (const { curve } of rows)
+        boxes.get(curve.id)!.checked = visible.has(curve.id);
+      for (const row of rows) row.key.hidden = !visible.has(row.curve.id);
+      exportButton.disabled = !shown.length;
       table.replaceChildren(
         exposureLabel,
         rangeHeading,
@@ -275,9 +594,9 @@ function curveFigure<C extends Curve>(options: {
         el('strong', {}, options.summary.title),
         readoutTable(
           ['', ...options.summary.head],
-          shown.map(({ curve }) => [
+          shown.map(({ curve, trace }) => [
             curve.name,
-            ...options.summary.row(curve, code),
+            ...options.summary.row(curve, code, trace.peak.ev),
           ]),
         ),
       );
@@ -289,17 +608,113 @@ function curveFigure<C extends Curve>(options: {
     };
     const update = () => {
       const span = codeSpan(BITS, range);
-      exposureLabel.textContent = `${formatReadout(exposure, 2, true)} 档 · 线性 ${options.linear(exposure).toPrecision(4)}`;
-      for (const row of rows) {
-        const c = row.curve;
-        if (!visible.has(c.id)) continue;
-        const v = sample(c, exposure);
-        row.value.textContent = formatReadout(v);
-        row.detail.data =
-          c.extrapolateAfter !== undefined && exposure > c.extrapolateAfter
-            ? `公式外推 · ${formatReadout(slope(c, exposure))} 信号/档`
-            : `码值 ${code(v)} · ${formatReadout(slope(c, exposure) * span, 1)} 码值/档`;
-        const extra = options.extra?.(c, exposure, range);
+      const ev = exposure();
+      if (windowEV && (ev < windowEV[0] || ev > windowEV[1])) zoomToCursor();
+      const shown = visibleRows();
+      const stops = (v: number) => formatReadout(v, 2, true) + ' EV';
+      const active = shown.find((r) => r.curve.id === focus);
+      const unit = view === 'signal' ? '信号' : '信号/档';
+      const read = (row: (typeof rows)[number]): Reading => {
+        const point = row.trace.samples[index];
+        return [
+          row.symbol +
+            ' ' +
+            row.curve.name +
+            ' · ' +
+            unit +
+            (point.extrapolated ? ' · 外推' : ''),
+          formatReadout(point[view]),
+        ];
+      };
+      const fixed = anchorEV();
+      difference.hidden = fixed === null || !shown.length;
+      if (!shown.length)
+        measure(['曝光', stops(ev)], ['可见曲线', '请勾选曲线']);
+      else if (fixed !== null) {
+        const current = active ?? shown[0];
+        const pair = delta(current.trace)!;
+        const signed = (v: number) => formatReadout(v, 4, true);
+        measure(
+          ['游标 A', stops(fixed)],
+          ['游标 B', stops(ev)],
+          read(current),
+          [current.curve.name + ' · B − A', signed(pair[view])],
+        );
+        difference.replaceChildren(
+          el('strong', {}, `B − A · ${stops(pair.ev)}`),
+          el(
+            'span',
+            {},
+            `A ${stops(fixed)}${fixed < xWindow()[0] || fixed > xWindow()[1] ? '（图外）' : ''}　B ${stops(ev)}`,
+          ),
+          readoutTable(
+            ['', 'Δ信号', 'Δ斜率', 'Δ码值'],
+            shown.map(({ curve, trace }) => {
+              const d = delta(trace)!;
+              return [
+                curve.name,
+                signed(d.signal),
+                signed(d.slope),
+                d.code === null ? '—' : formatReadout(d.code, 0, true),
+              ];
+            }),
+          ),
+          el(
+            'p',
+            { class: 'step-note' },
+            'Δ斜率以信号/档计。任一端为外推时省略码值差。',
+          ),
+        );
+      } else if (active) {
+        const point = active.trace.samples[index];
+        measure(
+          ['曝光', stops(ev)],
+          read(active),
+          [
+            rangeLabel(BITS, range),
+            point.extrapolated ? '外推' : String(code(point.signal)),
+          ],
+          [
+            view === 'signal' ? '信号/档' : '信号',
+            formatReadout(view === 'signal' ? point.slope : point.signal),
+          ],
+        );
+      } else {
+        // One SDR signal, one display-referred HDR signal and one camera log
+        // are more informative than three coincident whites on the full chart.
+        const compact =
+          shown.length === 8
+            ? shown.filter((r) => ['srgb', 'pq', 'slog3'].includes(r.curve.id))
+            : shown.slice(0, 3);
+        measure(['曝光', stops(ev)], ...compact.map(read));
+      }
+      probe.set(
+        ev,
+        exposureStep,
+        ...options.x,
+        `${formatReadout(ev, 2, true)} EV`,
+      );
+      exposureLabel.textContent = `${formatReadout(ev, 2, true)} 档 · 线性 ${options.linear(ev).toPrecision(4)}`;
+      rangeHeading.textContent = `码值 ${rangeLabel(BITS, range)} · ${view === 'slope' ? '斜率' : '信号'}`;
+      for (const row of shown) {
+        row.element.classList.toggle('focused', row.curve.id === focus);
+        row.key.setAttribute('aria-pressed', String(row.curve.id === focus));
+        const point = row.trace.samples[index];
+        const signal = formatReadout(point.signal);
+        const slope = `${formatReadout(point.slope)} 信号/档`;
+        const scaled = `${formatReadout(point.slope * span, 1)} 码值/档`;
+        if (view === 'signal') {
+          row.value.textContent = signal;
+          row.detail.data = point.extrapolated
+            ? `公式外推 · ${slope}${nominal || point.signal > signalTop ? ' · 图外' : ''}`
+            : `码值 ${code(point.signal)} · ${scaled}`;
+        } else {
+          row.value.textContent = slope;
+          row.detail.data = point.extrapolated
+            ? `公式外推 · 信号 ${signal}${nominal ? ' · 图外' : ''}`
+            : `码值 ${code(point.signal)} · ${scaled}`;
+        }
+        const extra = options.extra?.(row.curve, ev, range);
         row.extra.hidden = extra == null;
         row.extra.textContent = extra ?? '';
       }
@@ -310,41 +725,132 @@ function curveFigure<C extends Curve>(options: {
       label: '曝光游标',
       min: options.x[0],
       max: options.x[1],
-      step: 0.05,
-      value: exposure,
+      step: exposureStep,
+      value: options.initial,
       speed: 2.2,
       bounce: true,
       format: (v) => formatReadout(v, 2, true),
       onChange: (v) => {
-        exposure = v;
+        index = sampleIndex(v);
         update();
       },
     });
-    const stopProbe = probe(plot.canvas, (p) => {
-      if (!p || !lastFrame) return;
-      play.pause();
-      play.set(lastFrame.ix(p.x));
-    });
+    const probe = axisProbe(
+      plot.canvas,
+      () => lastFrame,
+      (ev) => {
+        play.pause();
+        play.set(ev);
+      },
+    );
+    const pin = button(
+      '固定游标 A',
+      () => {
+        play.pause();
+        anchor = anchor === null ? index : null;
+        pin.textContent = anchor === null ? '固定游标 A' : '取消游标 A';
+        pin.setAttribute('aria-pressed', String(anchor !== null));
+        update();
+      },
+      { class: 'button subtle' },
+    );
+    const zoom = button(
+      '局部放大',
+      () => {
+        play.pause();
+        if (windowEV) windowEV = null;
+        else zoomToCursor();
+        zoom.setAttribute('aria-pressed', String(!!windowEV));
+        zoom.title = windowEV ? '恢复全档范围' : '查看游标附近的 4 EV';
+        update();
+      },
+      { class: 'button subtle' },
+    );
+    zoom.title = '查看游标附近的 4 EV';
+    const groups = [
+      { id: 'all', name: '全部', ids: options.curves.map((c) => c.id) },
+      { id: 'sdr', name: 'SDR', ids: ['srgb', 'rec709', 'gamma24'] },
+      { id: 'hdr', name: 'HDR', ids: ['pq', 'hlg'] },
+      { id: 'log', name: 'Log', ids: ['logc4', 'slog3', 'di'] },
+    ];
+    const boxes = new Map<string, HTMLInputElement>();
+    const families = options.strips
+      ? null
+      : select(
+          '曲线组',
+          [...groups, { id: 'custom', name: '自选' }],
+          'all',
+          (id) => {
+            const group = groups.find((g) => g.id === id);
+            if (!group) return;
+            visible.clear();
+            group.ids.forEach((i) => visible.add(i));
+            focus = '';
+            updateSummary();
+            update();
+          },
+        );
+    const custom = families?.querySelector('option[value="custom"]');
+    if (custom) custom.setAttribute('disabled', '');
+    const highlight = select(
+      '突出曲线',
+      [{ id: '', name: '无' }, ...options.curves],
+      focus,
+      (id) => {
+        focus = id;
+        updateSummary();
+        update();
+      },
+    );
+    const legend = el(
+      'div',
+      { class: 'curve-legend', 'aria-label': '曲线图例', role: 'group' },
+      ...rows.map((row) => row.key),
+    );
+    host.before(legend);
+    const quicker = step(
+      '',
+      families,
+      highlight,
+      options.strips
+        ? null
+        : segmented(
+            '曲线范围',
+            [
+              { id: 'all', name: '含外推' },
+              { id: 'nominal', name: '标称范围' },
+            ] as const,
+            'all',
+            (id) => {
+              nominal = id === 'nominal';
+              update();
+            },
+          ),
+    );
+    quicker.classList.add('present-control');
     controls.append(
-      step(
-        '',
-        play.element,
-        stepNote('或指向画布移动游标', '轻点或横拖图表移动游标'),
-      ),
+      step('', play.element, pin, zoom),
+      quicker,
       step(
         '曲线',
         el(
           'div',
           { class: 'curve-toggles' },
-          ...options.curves.map((c) => {
+          ...rows.map(({ curve: c, symbol }) => {
             const item = toggle(`curve-${c.id}`, c.name, true, (on) => {
               if (on) visible.add(c.id);
               else visible.delete(c.id);
               updateSummary();
               update();
             });
+            boxes.set(c.id, item.querySelector('input')!);
             item.lastElementChild?.prepend(
-              el('i', { class: 'curve-chip', style: `background:${c.color}` }),
+              el('i', {
+                class: 'curve-chip',
+                style: `color:${c.color}`,
+                'data-symbol': symbol,
+                'aria-hidden': 'true',
+              }),
             );
             return item;
           }),
@@ -361,7 +867,7 @@ function curveFigure<C extends Curve>(options: {
           view,
           (v) => {
             view = v;
-            plot.redraw();
+            update();
           },
         ),
       ),
@@ -377,7 +883,8 @@ function curveFigure<C extends Curve>(options: {
     updateSummary();
     update();
     return () => {
-      stopProbe();
+      legend.remove();
+      probe.destroy();
       play.destroy();
       plot.destroy();
     };
@@ -396,19 +903,6 @@ function headroom(value: (stops: number) => number, level: number, limit = 40) {
     else lo = mid;
   }
   return hi;
-}
-/** Stop of the steepest point in a range (maximum local contrast). */
-function steepest(value: (stops: number) => number, from: number, to: number) {
-  let best = from,
-    slope = -Infinity;
-  for (let x = from; x <= to; x += 0.01) {
-    const s = slopeAt(value, x);
-    if (s > slope) {
-      slope = s;
-      best = x;
-    }
-  }
-  return { stops: best, slope };
 }
 const stopsText = (v: number) =>
   Number.isFinite(v) ? formatReadout(v, 2, true) : '> 40';
@@ -510,7 +1004,7 @@ export const toneCurves: Curve[] = [
   },
 ];
 
-function hdCurve({ host, controls, readout }: FigureContext) {
+function hdCurve({ host, controls, readout, measure }: FigureContext) {
   let gamma = 0.65,
     dmax = 2.6;
   const dmin = 0.15;
@@ -627,6 +1121,11 @@ function hdCurve({ host, controls, readout }: FigureContext) {
     '胶片特性曲线示意',
   );
   const update = () => {
+    measure(
+      ['反差系数 γ', gamma.toFixed(2)],
+      ['最低密度', dmin.toFixed(2)],
+      ['最大密度', dmax.toFixed(2)],
+    );
     info.replaceChildren(
       el('strong', {}, '示意参数'),
       el('span', {}, `反差系数 γ ${gamma.toFixed(2)}`),
@@ -658,7 +1157,7 @@ const figures: FigureDef[] = [
     conditions:
       '横轴按各自参考白计档 · PQ 逆 EOTF 输入显示光（白 203 cd/m²）· HLG OETF 输入场景光（参考白信号 75%）· Log 场景中灰 0.18',
     reading:
-      '实线是标称信号，虚线是公式外推。竖线 ×0.18 表示各曲线输入白的 18%；PQ 曲线上的方点标出 18% 反射灰卡的标称显示亮度 26 cd/m²。切换 Full / Legal 可读出两种量化范围的码值。',
+      '实线是标称范围，虚线是公式外推。竖线 ×0.18 表示输入白的 18%。信号图的 PQ 方点为灰卡标称亮度 26 cd/m²，斜率图标出信号随曝光的变化。',
     grade: 'reference',
     highlight:
       '18% 灰卡在 S-Log3 中对应原生码 420，在 BT.2408 标称条件下对应 PQ 10-bit Full 码 389。灰卡的标称显示亮度约为 26 cd/m²。调色或改变曝光会移动实际落点。切换到斜率图，观察每档分配到多少编码信号。',
@@ -686,6 +1185,7 @@ const figures: FigureDef[] = [
     mount: curveFigure({
       curves: transferCurves,
       x: [-10, 10],
+      evReference: 'reference_white',
       linear: (stops) => 2 ** stops,
       xLabel: '相对各自参考白的档数（PQ 显示光，HLG / Log 场景光）',
       yLabel: '编码信号',
@@ -725,7 +1225,7 @@ const figures: FigureDef[] = [
     conditions:
       '横轴 log₂(L / 0.18) · Reinhard、Hable、ACES 2.0、Minimal AgX · 输出 sRGB 编码',
     reading:
-      '每条曲线是一种色调映射：横轴为相对 18% 中灰的场景曝光档数，纵轴为 sRGB 编码的显示值。图下方的灰阶条是各曲线在同一曝光范围内的实际输出。',
+      '横轴为相对 18% 中灰的场景曝光档数。纵轴可切换 sRGB 显示信号和每档斜率，灰阶条始终显示同一曝光位置的输出色。',
     grade: 'approximate',
     highlight:
       '曲线显示中性灰的对比分配，饱和灯光的偏色可对照「ACES 2.0 输出变换」。将曝光游标从中灰移向高光，再切换到斜率图。中灰落点影响整体亮度，斜率峰说明对比集中在哪段，肩部压缩窗外和灯具亮部的差异。',
@@ -744,6 +1244,7 @@ const figures: FigureDef[] = [
     mount: curveFigure({
       curves: toneCurves,
       x: [-8, 8],
+      evReference: 'scene_gray_0.18',
       linear: (stops) => 0.18 * 2 ** stops,
       xLabel: '相对 18% 中灰的场景曝光（档）',
       yLabel: '显示值（sRGB 编码）',
@@ -753,11 +1254,11 @@ const figures: FigureDef[] = [
       summary: {
         title: '中灰码值与对比位置',
         head: ['中灰', '斜率峰 档', '0.99 处 档'],
-        row: (c, code) => {
+        row: (c, code, peakEv) => {
           const value = (x: number) => c.value(0.18 * 2 ** x);
           return [
             String(code(value(0))),
-            stopsText(steepest(value, -8, 8).stops),
+            stopsText(peakEv),
             stopsText(headroom(value, 0.99)),
           ];
         },

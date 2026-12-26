@@ -135,7 +135,7 @@ const schemes = [
   { id: '422', name: '4:2:2', block: [2, 1], rate: 2 },
   { id: '420', name: '4:2:0', block: [2, 2], rate: 1.5 },
 ] as const;
-function subsampling({ host, controls, readout }: FigureContext) {
+function subsampling({ host, controls, readout, measure }: FigureContext) {
   const W = 24,
     H = 16;
   const source = testImage(W, H);
@@ -238,6 +238,12 @@ function subsampling({ host, controls, readout }: FigureContext) {
         if (error > 0.01) count++;
       }),
     );
+    measure(
+      ['色度抽样', scheme.name],
+      ['最大 Y 误差', (worst * 100).toFixed(1) + '%'],
+      ['平均 Y 误差', ((total / (W * H)) * 100).toFixed(2) + '%'],
+      ['裁剪像素', clippedPixels + ' / ' + W * H],
+    );
     info.replaceChildren(
       el('strong', {}, scheme.name),
       el(
@@ -280,7 +286,7 @@ function subsampling({ host, controls, readout }: FigureContext) {
 }
 
 // ---------------------------------------------------------------- bit depth
-function bitDepth({ host, controls, readout }: FigureContext) {
+function bitDepth({ host, controls, readout, measure }: FigureContext) {
   let range: [number, number] = [0.2, 0.3];
   let stretch = true;
   let codeRange: CodeRange = 'full';
@@ -394,6 +400,11 @@ function bitDepth({ host, controls, readout }: FigureContext) {
         `${(100 / codeSpan(bits, codeRange)).toFixed(3)}%`,
       ];
     };
+    measure(
+      ['码值范围', codeRange === 'full' ? 'Full' : 'Legal'],
+      ['8-bit · 级数', row(8)[2]],
+      ['10-bit · 级数', row(10)[2]],
+    );
     info.replaceChildren(
       el(
         'strong',
@@ -464,7 +475,7 @@ const stages = [
   { id: 'demosaic', name: '双线性去马赛克' },
   { id: 'error', name: '误差 ×4' },
 ] as const;
-function bayer({ host, controls, readout }: FigureContext) {
+function bayer({ host, controls, readout, measure }: FigureContext) {
   const W = 28,
     H = 18;
   const source = testImage(W, H);
@@ -491,6 +502,11 @@ function bayer({ host, controls, readout }: FigureContext) {
   const plot = createCanvas(
     host,
     (ctx, width, height) => {
+      measure(
+        ['阵列', 'RGGB'],
+        ['采样率 · G', '1/2'],
+        ['重建 PSNR', simulation.psnr.toFixed(1) + ' dB'],
+      );
       const L = layout(width, height, W, H, 1, 1);
       const { x, y } = L.at(0, 0);
       label(

@@ -38,8 +38,10 @@ import {
 } from './targets';
 import { readCubeFile, type CubeLut } from './lut';
 import { lutDiagnostics, updateLutDiagnostics } from './lut-diagnostics';
+import { plateButton } from './plate-source';
+import { presenting, readingStrip } from './presentation';
 import { analysisDownloads } from './analysis-export';
-import { renderHighlight } from './figures/highlight';
+import { insight, readings, renderHighlight } from './figures/highlight';
 import { createSampleFilter } from './sample-filter';
 import {
   createSampleInspector,
@@ -89,6 +91,9 @@ let targetPositions: Vec3[] = [];
 // Before strength mixing, stages use encoded sRGB and LUTs use linear XYZ.
 let lookEndpoint: Vec3[] = [];
 let outputColors: Vec3[] = [];
+// The decoded endpoint stays independent of screen encoding and point
+// tracking. Readouts, round-trip checks and exported measurements share it.
+let outputXyz: Vec3[] = [];
 let conversionLoss: boolean[] = [];
 let outsideAppearanceDomain: boolean[] = [];
 let appearanceModels = '';
@@ -132,8 +137,9 @@ const toast = el('div', {
 });
 const inspector = el('aside', {
   class: 'inspector figure-inspector',
-  'aria-label': '看点',
+  'aria-label': '样本读数与看点',
 });
+const strip = readingStrip();
 const modelStatus = el('p', { class: 'inspector-hint model-status' });
 const modelHighlight = el('div', { class: 'figure-highlight' });
 const leftCaption = el('span');
@@ -144,7 +150,13 @@ const sourceTitle = el('strong', {}, '源：sRGB');
 const viewStatus = el('span', { class: 'volume-caption' }, 'D65 · 编码 RGB');
 const heading = el('h1', {});
 const conditions = el('p', { class: 'figure-conditions' });
-const reading = el('p', { class: 'figure-reading' });
+const caption = el('span');
+const reading = el(
+  'p',
+  { class: 'figure-reading' },
+  caption,
+  '点选任一样本，可在两图中同步查看。',
+);
 const displayControls = el('div', { class: 'display-controls' });
 const overlayControls = el('div', { class: 'overlay-controls' });
 const legend = el('div', { class: 'overlay-legend', hidden: true });
@@ -322,6 +334,9 @@ function stopRotation() {
   rotationButton.setAttribute('aria-pressed', 'false');
   rotationButton.replaceChildren(icon('play'), '自动旋转');
 }
+function targetDotColors() {
+  return isLook() && state.preserve ? sourceColors : outputColors;
+}
 function volumeData(): [VolumeData, VolumeData] {
   const sourceModel = sourcePlotModel();
   const source: VolumeData = {
@@ -338,7 +353,7 @@ function volumeData(): [VolumeData, VolumeData] {
     visible,
     guides: destinationModel && plotGuides(destinationModel, state.equalAxes),
     positions: targetPositions,
-    colors: isLook() && state.preserve ? sourceColors : outputColors,
+    colors: targetDotColors(),
     axes: destinationModel?.axes,
     cube:
       !!destinationModel &&
@@ -444,9 +459,11 @@ function updateModel() {
         : [],
     );
     appearanceModels = [...new Set(hdrPlots)].join(' / ');
-    conversionLoss = targetCoordinates.map((point, index) => {
+    outputXyz = targetCoordinates.map((point) =>
+      convertColor(point, xyz, target.id),
+    );
+    conversionLoss = outputXyz.map((after, index) => {
       const before = sourceXyz[index];
-      const after = convertColor(point, xyz, target.id);
       if (appearanceModels)
         outsideAppearanceDomain.push(
           outsideVisibleStimulus(before) || hasNegativeHdrCone(before),
@@ -505,11 +522,16 @@ function updateOutput(
       );
     const mixed = mixGrid(isLut ? sourceXyz : sourceColors, lookEndpoint);
     // Keep raw LUT coordinates for readouts even at zero strength.
-    if (isLut)
+    if (isLut) {
+      outputXyz = mixed;
       outputColors = mixed.map((point) => convertColor(point, srgb, xyz.id));
-    else {
+    } else {
       targetCoordinates = mixed;
       outputColors = mixed;
+      outputXyz =
+        mixed === sourceColors
+          ? sourceXyz
+          : mixed.map((point) => convertColor(point, xyz));
     }
     const plot = endpointPlotModel();
     targetPositions = mixed.map((point) =>
@@ -574,7 +596,6 @@ function updateLabels() {
   leftCaption.textContent =
     compared?.channels.join(' / ') ??
     `R / G / B · ${state.density} × ${state.density} × ${state.density}`;
-  const marked = '点选任一样本，可在两图中同步查看。';
   let explanation: string;
   if (state.plot !== 'native') {
     rightMode.textContent = `统一 ${endpoint.name}`;
@@ -596,7 +617,7 @@ function updateLabels() {
       explanation += `目标图从源坐标移向 ${endpoint.name}，过渡帧隐藏数值轴与叠加边界。点色、目标读数和看点对应终点。`;
     }
   }
-  reading.textContent = explanation + marked;
+  caption.textContent = explanation;
   renderLegend();
   updateMappingFrame();
   exportSampleControl.hidden = !outsideAppearanceDomain.some(Boolean);
@@ -659,6 +680,8 @@ function updateModelStatus() {
 function sampleSnapshot(): SampleSnapshot {
   return {
     samples,
+    sourceXyz,
+    outputXyz,
     sourceColors,
     outputColors,
     targetCoordinates,
@@ -678,6 +701,7 @@ const { sampleInspector, updateSample } = createSampleInspector(
   inspector,
   sampleSnapshot,
   pick,
+  strip.update,
 );
 function pick(index: number) {
   selectedPoint = index;
@@ -735,6 +759,8 @@ function resample() {
 }
 function applyFigure(figure: VolumeFigure, push = false) {
   lastFigure = figure;
+  inspector.scrollTop = 0;
+  visualization.scrollTop = 0;
   zoomMode = 'fixed';
   stopRotation();
   Object.assign(state, {
@@ -965,9 +991,8 @@ function renderInspector() {
     else if (target.id === 'ycbcr-srgb')
       route = `${source.name} → ${target.route}`;
     content.append(
-      modelHighlight,
-      sampleInspector(),
-      modelStatus,
+      readings('样本读数', sampleInspector(), modelStatus),
+      insight(modelHighlight),
       el(
         'details',
         { class: 'source-details conversion-details' },
@@ -1409,6 +1434,9 @@ filter.select.addEventListener('change', () => {
 const downloads = analysisDownloads({
   snapshot: () => ({
     ...sampleSnapshot(),
+    sourcePositions,
+    targetPositions,
+    dotColors: targetDotColors(),
     state,
     lut,
     shareUrl: stateUrl(
@@ -1416,6 +1444,7 @@ const downloads = analysisDownloads({
       location.origin,
       selectedPoint + 1,
       displayOverride,
+      presenting(),
     ),
   }),
   exportPlotData,
@@ -1433,13 +1462,29 @@ const quickActions = el(
   button(
     'LUT',
     () => {
+      nav?.presentation.reveal();
       if (state.target !== 'lut') chooseTarget('lut');
       const file = inspector.querySelector<HTMLInputElement>('#lut-file')!;
       file.focus({ preventScroll: true });
       file.scrollIntoView({ block: 'nearest' });
     },
-    { class: 'button subtle', icon: 'code' },
+    { class: 'button subtle lut-trigger', icon: 'code' },
   ),
+  plateButton(stopRotation, (surface) => {
+    const graphic = downloads.plateImage(surface);
+    if (!graphic) return;
+    return {
+      id: activeFigure?.id ?? 'volume',
+      title: heading.textContent!,
+      conditions: conditions.textContent!,
+      readings: strip.values(),
+      graphic,
+      caption: caption.textContent!,
+      credit: `Chromatic Volume · Color.js · ${getTarget(state.source)!.name} → ${getTarget(state.target)?.name ?? (state.target === 'lut' ? '3D LUT' : '自定义 Look')}`,
+      notes:
+        '图中距离受正交投影视角影响。被遮挡样本用虚线引出，编号色样为未加光照的点色。色差使用显示裁剪前的数值。',
+    };
+  }),
   downloads.trigger,
 );
 const viewPresets = [
@@ -1547,6 +1592,34 @@ const canvasPair = el(
     el('div', { class: 'canvas-caption' }, rightCaption),
   ),
 );
+const visualization = el(
+  'section',
+  { class: 'figure-stage visualization' },
+  el(
+    'div',
+    { class: 'figure-heading' },
+    el('div', { class: 'figure-title-row' }, heading, quickActions),
+    conditions,
+    reading,
+  ),
+  strip.element,
+  canvasPair,
+  legend,
+  cameraControls,
+  el(
+    'div',
+    { class: 'volume-tools' },
+    advanced,
+    el(
+      'div',
+      { class: 'analysis-strip' },
+      field('筛选', filter.select),
+      filter.status,
+      field('切片', section.mode),
+    ),
+  ),
+  section.panel,
+);
 const lab = el('section', {
   id: 'lab',
   class: 'lab figure-lab volume-lab',
@@ -1569,6 +1642,7 @@ export function mountLab(figureId: string | null) {
     (entry) => entry.module === 'volume',
     (id) => applyFigure(figureOf(id)!, true),
   );
+  quickActions.prepend(nav.presentation.options);
   lab.append(
     nav.header,
     el(
@@ -1579,33 +1653,7 @@ export function mountLab(figureId: string | null) {
         { class: 'target-sidebar', 'aria-label': '图例列表' },
         nav.list,
       ),
-      el(
-        'section',
-        { class: 'figure-stage visualization' },
-        el(
-          'div',
-          { class: 'figure-heading' },
-          el('div', { class: 'figure-title-row' }, heading, quickActions),
-          conditions,
-          reading,
-        ),
-        canvasPair,
-        legend,
-        cameraControls,
-        el(
-          'div',
-          { class: 'volume-tools' },
-          advanced,
-          el(
-            'div',
-            { class: 'analysis-strip' },
-            field('筛选', filter.select),
-            filter.status,
-            field('切片', section.mode),
-          ),
-        ),
-        section.panel,
-      ),
+      visualization,
       inspector,
     ),
     downloads.feedback,

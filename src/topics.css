@@ -2,11 +2,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-left: auto;
-  min-height: 44px;
-  padding-inline: 10px;
+  margin-left: 8px;
+  min-height: var(--touch-size, 34px);
+  padding-inline: 12px;
   color: var(--text);
-  background: transparent;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 5px;
   font-size: var(--text-small);
 }
 .topic-trigger svg {
@@ -14,6 +16,12 @@
   height: 14px;
   margin-left: 6px;
   color: var(--muted);
+}
+.topic-trigger svg:first-child {
+  margin: 0 8px 0 0;
+  color: inherit;
+  width: 16px;
+  height: 16px;
 }
 .topic-trigger:hover,
 .topic-here,
@@ -123,15 +131,18 @@
     padding-inline: 7px;
   }
 }
-@media (max-width: 640px) {
+@media (max-width: 640px), (max-width: 960px) and (max-height: 520px) {
   .topic-trigger {
     margin-left: 6px;
     padding-inline: 0;
     min-width: 44px;
     color: var(--accent);
     font-size: var(--text-body);
+    background: transparent;
+    border: 0;
   }
-  .topic-trigger span {
+  .topic-trigger span,
+  .topic-trigger svg:first-child {
     display: none;
   }
   .topic-trigger svg {

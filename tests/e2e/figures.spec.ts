@@ -2,7 +2,7 @@ import { cssColor, fromDisplay } from '../../src/display';
 import type { Vec3 } from '../../src/model';
 import { expect, test, type Page } from '@playwright/test';
 import { volumeFigures } from '../../src/volume-figures';
-import { frame } from '../../src/figures/plot';
+import { chromaticityFrame } from '../../src/figures/chromaticity';
 import { catalogue, figureTitle, stages } from '../../src/shell';
 
 function collectErrors(page: Page) {
@@ -20,7 +20,9 @@ test('the pipeline is the only navigation', async ({ page }) => {
     '拍摄',
   );
   await expect(page.locator('.figure-heading h1')).toHaveText('黑体辐射');
-  // No brand, counts, numbers, search, shortcuts or focus mode around the figure.
+  // The wordmark adds no navigation target. Only the three stages are links.
+  await expect(page.locator('.instrument-name')).toHaveText('Chromatic Volume');
+  await expect(page.locator('.stage-nav a')).toHaveCount(3);
   await expect(
     page.locator(
       '.view-brand, .view-tab-count, .search-button, .focus-toggle, .gamut-toggle, .step-badge, kbd',
@@ -123,7 +125,7 @@ test('CIE fill stays inside the spectral edge when a zoom crops both sides of a 
   await page.getByRole('button', { name: 'xy', exact: true }).click();
   await expect(canvas).toHaveAttribute('data-plane', 'xy');
   const box = (await canvas.boundingBox())!;
-  const colorSpan = (plot: ReturnType<typeof frame>, x: number) =>
+  const colorSpan = (plot: ReturnType<typeof chromaticityFrame>, x: number) =>
     canvas.evaluate(
       (element: HTMLCanvasElement, point) => {
         const x = (point.x * element.width) / element.clientWidth;
@@ -135,26 +137,17 @@ test('CIE fill stays inside the spectral edge when a zoom crops both sides of a 
       },
       { x: plot.sx(x), y: plot.sy(0.426) },
     );
-  const full = frame(
-    box.width,
-    box.height,
-    [0, 0.8],
-    [0, 0.9],
-    undefined,
-    true,
-  );
+  const full = chromaticityFrame(box.width, box.height, [0, 0.8], [0, 0.9]);
   // The first point is green. The second has x + y > 1 and cannot be lit.
   expect(await colorSpan(full, 0.255)).toBeGreaterThan(50);
   expect(await colorSpan(full, 0.765)).toBeLessThan(5);
   await page.getByRole('button', { name: '白点附近' }).click();
   await expect(canvas).toHaveAttribute('aria-description', /x 0\.24 至 0\.56/);
-  const zoom = frame(
+  const zoom = chromaticityFrame(
     box.width,
     box.height,
     [0.24, 0.56],
     [0.23, 0.46],
-    undefined,
-    true,
   );
   expect(await colorSpan(zoom, 0.255)).toBeGreaterThan(40);
   expect(await colorSpan(zoom, 0.534)).toBeGreaterThan(40);
@@ -185,8 +178,10 @@ test('PQ nominal grey and 18 percent display light retain distinct Full and Lega
     .locator('.readout-list')
     .filter({ hasText: '码值与余量' });
   const grey = summary
-    .getByText('PQ', { exact: true })
-    .locator('xpath=following-sibling::span[2]');
+    .getByRole('row')
+    .filter({ has: page.getByRole('rowheader', { name: 'PQ', exact: true }) })
+    .getByRole('cell')
+    .nth(1);
   await expect(grey).toHaveText('389');
   await expect(summary).toContainText('36.54 cd/m²、码值 420');
   await page.getByRole('button', { name: 'Legal range' }).click();
@@ -208,7 +203,7 @@ test('TM-30 exposes selected sample hues and the matching reference spectrum', a
   const info = page.locator('.figure-readout');
   await expect(info).toContainText('287.03°');
   await expect(
-    info.getByText('参考样本数').locator('xpath=following-sibling::span[1]'),
+    info.getByRole('row').filter({ hasText: '参考样本数' }).getByRole('cell'),
   ).toHaveText('5');
   await page.getByRole('button', { name: '等亮光谱' }).click();
   await expect(bin).toBeHidden();
@@ -368,14 +363,7 @@ test('CIE distinguishes monochromatic primaries from interior and exterior chrom
   await expect(info).toContainText('内部 0 · 近边界 3 · 外部 0');
   await page.getByRole('button', { name: 'xy', exact: true }).click();
   const bounds = (await page.locator('.figure-host canvas').boundingBox())!;
-  const f = frame(
-    bounds.width,
-    bounds.height,
-    [0, 0.8],
-    [0, 0.9],
-    undefined,
-    true,
-  );
+  const f = chromaticityFrame(bounds.width, bounds.height, [0, 0.8], [0, 0.9]);
   // On the red spectral edge x + y ≈ 1, a neighbouring point above it is exterior.
   await page.mouse.move(bounds.x + f.sx(0.708), bounds.y + f.sy(0.292));
   await expect(info).toContainText('接近可见色度边界');
@@ -514,13 +502,11 @@ test('chromaticity probe reports temperatures beyond its supported range', async
   const canvas = page.locator('.figure-host canvas');
   await expect(canvas).toHaveAttribute('data-plane', 'uv');
   const bounds = (await canvas.boundingBox())!;
-  const f = frame(
+  const f = chromaticityFrame(
     bounds.width,
     bounds.height,
     [0, 0.65],
     [0, 0.62],
-    undefined,
-    true,
   );
   // A physical blue-white chromaticity beyond the 100000 K end of the locus.
   await page.mouse.move(bounds.x + f.sx(0.18), bounds.y + f.sy(0.395));
@@ -698,7 +684,7 @@ test('quantization steps depend on code range, not the displayed signal interval
   page,
 }) => {
   await page.goto('/?fig=bit-depth');
-  const cells = page.locator('.readout-grid > span');
+  const cells = page.locator('.readout-grid :is(th,td)');
   for (const range of [
     { name: 'Full range', steps: ['0.392%', '0.098%'] },
     { name: 'Legal range', steps: ['0.457%', '0.114%'] },

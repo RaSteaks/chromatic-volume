@@ -16,7 +16,10 @@ import {
   type LabState,
   type Vec3,
 } from './model';
+import type { Reading } from './presentation';
 import { outsideVisibleStimulus } from './science/chromaticity';
+import { xyzToXy } from './science/linear';
+import { chromaticityDistance, xyToUvPrime } from './science/spectral';
 import { convertColor, getTarget, type ColorTarget } from './targets';
 
 export interface ColorSamples {
@@ -39,6 +42,8 @@ export function oklabSamples(colors: Vec3[]) {
 
 /** Each array uses the original grid order, even in a filtered view. */
 export interface SampleSnapshot extends ColorSamples {
+  sourceXyz: Vec3[];
+  outputXyz: Vec3[];
   selectedPoint: number;
   targetCoordinates: Vec3[];
   lutInputs: Vec3[];
@@ -51,19 +56,42 @@ export interface SampleSnapshot extends ColorSamples {
   plot: ColorTarget;
 }
 
+/** A near-zero denominator can give matrix roundoff at black an arbitrary
+ * hue. Keep the actual XYZ, including extrapolations, but report physical
+ * chromaticities only for nonzero stimuli inside the sampled locus. */
+function stimulusStatus(xyz: Vec3) {
+  if (!xyz.every(Number.isFinite)) return 'invalid';
+  if (Math.max(...xyz.map(Math.abs)) <= 1e-12) return 'black';
+  // The locus test tolerates small negative XYZ roundoff at black. A
+  // nonpositive sum still has no physical chromaticity to normalize.
+  if (xyz[0] + xyz[1] + xyz[2] <= 0) return 'outside';
+  return outsideVisibleStimulus(xyz) ? 'outside' : 'defined';
+}
+function measureStimulus(xyz: Vec3) {
+  const status = stimulusStatus(xyz);
+  const xy = status === 'defined' ? xyzToXy(xyz) : null;
+  return { xyz, xy, uv: xy && xyToUvPrime(xy), status };
+}
+
+/** Input and decoded output use the same relative XYZ D65 basis, including
+ * for LUT mixes. Do not round-trip through a display encoding to measure them. */
+export function sampleColorimetry(inputXyz: Vec3, outputXyz: Vec3 | undefined) {
+  const input = measureStimulus(inputXyz);
+  const output = outputXyz ? measureStimulus(outputXyz) : null;
+  const deltaUv =
+    input.xy && output?.xy ? chromaticityDistance(input.xy, output.xy) : null;
+  return { input, output, deltaUv };
+}
+
 /** Use unclipped decoded colours, never the displayed 8-bit swatches. */
 function difference(a: Vec3, b: Vec3) {
-  const first = new Color('srgb', a);
-  const second = new Color('srgb', b);
-  for (const color of [first, second]) {
-    const xyz = color.to('xyz-d65').coords as Vec3;
-    if (
-      !xyz.every(Number.isFinite) ||
-      xyz[1] > 1 + 1e-7 ||
-      outsideVisibleStimulus(xyz)
-    )
+  for (const xyz of [a, b]) {
+    const status = stimulusStatus(xyz);
+    if (status === 'invalid' || status === 'outside' || xyz[1] > 1 + 1e-7)
       return null;
   }
+  const first = new Color('xyz-d65', a);
+  const second = new Color('xyz-d65', b);
   return {
     deltaE2000: first.deltaE2000(second),
     deltaEOK: first.deltaEOK(second),
@@ -73,14 +101,15 @@ function difference(a: Vec3, b: Vec3) {
 export function sampleDifference(
   state: LabState,
   selected: number,
-  source: Vec3[],
-  output: Vec3[],
+  data: Pick<SampleSnapshot, 'sourceXyz' | 'outputXyz'>,
 ) {
   if (state.pinned === null) return null;
   const a = state.pinned - 1;
   return {
-    input: difference(source[a], source[selected]),
-    output: output.length ? difference(output[a], output[selected]) : null,
+    input: difference(data.sourceXyz[a], data.sourceXyz[selected]),
+    output: data.outputXyz.length
+      ? difference(data.outputXyz[a], data.outputXyz[selected])
+      : null,
   };
 }
 
@@ -218,6 +247,7 @@ export function createSampleInspector(
   inspector: HTMLElement,
   snapshot: () => SampleSnapshot,
   pick: (index: number) => void,
+  measure: (...entries: Reading[]) => void,
 ) {
   const input = el('input', {
     type: 'number',
@@ -282,6 +312,19 @@ export function createSampleInspector(
     class: 'inspector-hint',
     hidden: true,
   });
+  const measurements = el('div', { class: 'stimulus-values' });
+  const distance = el('code');
+  const colorimetry = el(
+    'details',
+    { class: 'sample-colorimetry' },
+    el('summary', {}, 'CIE XYZ · D65', distance),
+    measurements,
+    el(
+      'p',
+      { class: 'inspector-hint' },
+      '显示裁剪前，参考白 Y = 1。Δu′v′ 只比较同一样本输入与输出的色度，不含亮度。黑点和不可实现的刺激仅保留 XYZ。',
+    ),
+  );
 
   function sampleInspector() {
     const data = snapshot();
@@ -337,6 +380,7 @@ export function createSampleInspector(
       target ? warning : null,
       swatches,
       displayReadout,
+      colorimetry,
     );
   }
 
@@ -388,12 +432,18 @@ export function createSampleInspector(
     swap.hidden = pinned === null;
     comparison.hidden = pinned === null;
     if (pinned !== null) {
-      const delta = sampleDifference(
-        state,
-        selected,
-        data.sourceColors,
-        data.outputColors,
-      )!;
+      const delta = sampleDifference(state, selected, data)!;
+      const sampleReading = (i: number, label: string): Reading => [
+        label + (data.visible?.[i] === false ? ' · 已隐藏' : ' · 输入'),
+        '#' + (i + 1),
+        cssColor(data.sourceColors[i]),
+      ];
+      measure(
+        sampleReading(pinned, 'A'),
+        sampleReading(selected, 'B'),
+        ['ΔE₀₀ · 输入', delta.input?.deltaE2000.toFixed(3) ?? '—'],
+        ['ΔE₀₀ · 输出', delta.output?.deltaE2000.toFixed(3) ?? '—'],
+      );
       comparison.replaceChildren(
         el(
           'div',
@@ -451,14 +501,45 @@ export function createSampleInspector(
       }
     }
 
+    const measurement = sampleColorimetry(
+      data.sourceXyz[selected],
+      data.outputXyz[selected],
+    );
+    distance.textContent = `Δu′v′ ${measurement.deltaUv?.toFixed(5) ?? '—'}`;
+    const values = (value: typeof measurement.output) => {
+      if (!value) return Array<string>(7).fill('—');
+      return [
+        ...value.xyz.map(format),
+        ...[value.xy, value.uv].flatMap((pair) =>
+          pair ? pair.map(format) : ['—', '—'],
+        ),
+      ];
+    };
+    const before = values(measurement.input);
+    const after = values(measurement.output);
+    measurements.replaceChildren(
+      readoutTable(
+        [
+          `${prefix(indices.length - 1)}#${selected + 1}`,
+          '输入',
+          measurement.output ? '输出' : '待配置',
+        ],
+        ['X', 'Y', 'Z', 'x', 'y', 'u′', 'v′'].map((label, i) => [
+          label,
+          before[i],
+          after[i],
+        ]),
+      ),
+    );
     swatches.replaceChildren(
       ...[
-        { label: '输入色样', rgb: data.sourceColors[selected] },
+        { label: '输入色样', rgb: data.sourceColors[selected], y: before[1] },
         {
           label: target ? '目标解码色样' : '输出色样（当前强度）',
           rgb: data.outputColors[selected],
+          y: after[1],
         },
-      ].map(({ label, rgb }) =>
+      ].map(({ label, rgb, y }) =>
         el(
           'div',
           {},
@@ -467,6 +548,7 @@ export function createSampleInspector(
             class: 'flat-swatch',
             style: rgb ? `background:${cssColor(rgb)}` : '',
           }),
+          el('code', {}, `Y ${y}`),
           el(
             'small',
             {},
@@ -487,6 +569,24 @@ export function createSampleInspector(
       : `输出色样 · ${displayName} 裁剪前 ${toDisplay(rgb).map(format).join(' / ')} → 8-bit ${displayChannels(rgb).join(' / ')}`;
 
     const labels = target?.channels ?? ['R', 'G', 'B'];
+    if (pinned === null) {
+      const coords = data.targetCoordinates[selected];
+      const name =
+        data.visible?.[selected] === false
+          ? '已隐藏'
+          : data.outsideAppearanceDomain[selected]
+            ? '输入域外'
+            : state.target === 'lut'
+              ? 'LUT 原始值'
+              : '采样点';
+      measure(
+        [name, '#' + (selected + 1), cssColor(data.sourceColors[selected])],
+        ...labels.map((label, i): Reading => [
+          label,
+          coords ? format(coords[i]) : '—',
+        ]),
+      );
+    }
     coordinateGrid.classList.toggle('paired', pinned !== null);
     coordinateGrid.replaceChildren(
       ...(pinned === null
