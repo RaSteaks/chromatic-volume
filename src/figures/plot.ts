@@ -1,3 +1,4 @@
+import { roundVideoCode } from '../science/ycbcr';
 import { platePainters } from '../plate-source';
 import { presenting } from '../presentation';
 import { bindCanvasPointer } from '../canvas-input';
@@ -454,7 +455,7 @@ export function codeLimits(bits: number, range: CodeRange): [number, number] {
 /** Normalized signal → integer code value, clamped to the n-bit container. */
 export function codeValue(signal: number, bits: number, range: CodeRange) {
   const [black, white] = codeLimits(bits, range);
-  const code = Math.round(black + signal * (white - black));
+  const code = roundVideoCode(black + signal * (white - black));
   return Math.min(Math.max(code, 0), 2 ** bits - 1);
 }
 /** Code values per unit of normalized signal. */

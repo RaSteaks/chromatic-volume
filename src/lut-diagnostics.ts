@@ -53,8 +53,8 @@ export function lutNodeReport(lut: CubeLut) {
 }
 
 export function lutSampleReport(colors: ColorSamples) {
-  const source = oklabSamples(colors.sourceColors);
-  const output = oklabSamples(colors.outputColors);
+  const source = oklabSamples(colors.sourceXyz);
+  const output = oklabSamples(colors.outputXyz);
   let maxGrayChroma: { value: number; sample: number } | null = null;
   let maxHueDegrees: { value: number; sample: number } | null = null;
   let grayCount = 0;

@@ -30,39 +30,48 @@ function close(actual: Vec3, expected: Vec3, precision = 5) {
 describe('standard color conversion', () => {
   test('sRGB primaries have independently known Oklab values', () => {
     const target = getTarget('oklab')!;
-    close(convertColor([1, 0, 0], target), [0.627955, 0.224863, 0.125846]);
-    close(convertColor([0, 1, 0], target), [0.86644, -0.233888, 0.179498]);
-    close(convertColor([0, 0, 1], target), [0.452014, -0.032457, -0.311528]);
-    close(convertColor([1, 1, 1], target), [1, 0, 0]);
-    close(convertColor([0, 0, 0], target), [0, 0, 0]);
+    close(
+      convertColor([1, 0, 0], target, 'srgb'),
+      [0.627955, 0.224863, 0.125846],
+    );
+    close(
+      convertColor([0, 1, 0], target, 'srgb'),
+      [0.86644, -0.233888, 0.179498],
+    );
+    close(
+      convertColor([0, 0, 1], target, 'srgb'),
+      [0.452014, -0.032457, -0.311528],
+    );
+    close(convertColor([1, 1, 1], target, 'srgb'), [1, 0, 0]);
+    close(convertColor([0, 0, 0], target, 'srgb'), [0, 0, 0]);
   });
   test('linear light decoding and XYZ reference white', () => {
     close(
-      convertColor([0.5, 0.5, 0.5], getTarget('srgb-linear')!),
+      convertColor([0.5, 0.5, 0.5], getTarget('srgb-linear')!, 'srgb'),
       [0.21404114, 0.21404114, 0.21404114],
     );
     close(
-      convertColor([1, 1, 1], getTarget('xyz-d65')!),
+      convertColor([1, 1, 1], getTarget('xyz-d65')!, 'srgb'),
       [0.950455927, 1, 1.089057751],
     );
-    close(convertColor([1, 1, 1], getTarget('lab')!), [100, 0, 0]);
+    close(convertColor([1, 1, 1], getTarget('lab')!, 'srgb'), [100, 0, 0]);
     close(
-      convertColor([1, 0, 0], getTarget('lab-d65')!),
+      convertColor([1, 0, 0], getTarget('lab-d65')!, 'srgb'),
       [53.2371156, 80.0901135, 67.2032635],
       4,
     );
   });
   test('cylindrical hue handles grayscale and RGB primary coordinates', () => {
-    close(convertColor([1, 0, 0], getTarget('hsv')!), [0, 100, 100]);
-    close(convertColor([0, 1, 0], getTarget('hsl')!), [120, 100, 50]);
-    close(convertColor([0, 0, 1], getTarget('hsv')!), [240, 100, 100]);
+    close(convertColor([1, 0, 0], getTarget('hsv')!, 'srgb'), [0, 100, 100]);
+    close(convertColor([0, 1, 0], getTarget('hsl')!, 'srgb'), [120, 100, 50]);
+    close(convertColor([0, 0, 1], getTarget('hsv')!, 'srgb'), [240, 100, 100]);
   });
   test.each(colorTargets.map((target) => [target.name, target] as const))(
     '%s projects every lattice sample to finite positions',
     (_name, target) => {
       for (const point of createSamples(9))
         expect(
-          targetPosition(convertColor(point, target), target).every(
+          targetPosition(convertColor(point, target, 'srgb'), target).every(
             Number.isFinite,
           ),
         ).toBe(true);
@@ -207,7 +216,7 @@ describe('selectable source gamut', () => {
     expect(display[0]).toBeGreaterThan(1);
     expect(display[1]).toBeLessThan(0);
     expect(convertColor([1, 0, 0], getTarget('oklab')!, 'p3')).not.toEqual(
-      convertColor([1, 0, 0], getTarget('oklab')!),
+      convertColor([1, 0, 0], getTarget('oklab')!, 'srgb'),
     );
   });
   test('ACEScc resamples the bounded linear 0–1 slice in log encoding', () => {
@@ -242,6 +251,7 @@ describe('selectable source gamut', () => {
     state.source = 'oklab';
     expect(decodeState(encodeState(state))).toBeNull();
     const legacy = JSON.parse(encodeState(defaultState()));
+    legacy.v = 2;
     delete legacy.source;
     expect(decodeState(JSON.stringify(legacy))?.source).toBe('srgb');
   });

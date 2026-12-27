@@ -1,4 +1,21 @@
 import type { LutEncoding } from './color-management';
+import type { HdrPeak } from './targets';
+export const lookSpaces = [
+  'dwg-intermediate',
+  'acescct',
+  'acescg',
+  'srgb',
+] as const;
+export const commonPlots = [
+  'dwg-intermediate',
+  'acescct',
+  'acescg',
+  'dwg-linear',
+  'xyz-d65',
+  'lab',
+  'oklab',
+  'srgb-linear',
+];
 export type Vec3 = [number, number, number];
 export const MIN_ZOOM = 0.01;
 export const MAX_ZOOM = 1.65;
@@ -54,6 +71,10 @@ export interface LabState {
   equalAxes: boolean;
   flatColors: boolean;
   source: string;
+  /** Peak of the sampled PQ signal, independent of the fixed Y=1 reference. */
+  hdrPeak: HdrPeak;
+  /** Coordinates in which the teaching stages and strength mix operate. */
+  lookSpace: (typeof lookSpaces)[number];
   plot: string;
   lutInput: LutEncoding;
   lutOutput: LutEncoding;
@@ -183,7 +204,8 @@ export const definitions: StageDefinition[] = [
     id: 'contrast',
     name: '对比增强',
     english: 'Contrast Boost',
-    description: '以中灰为中心展开亮度间距，并用平滑曲线收拢极端亮度。',
+    description:
+      '以工作空间的通道均值 0.5 为中心展开间距，用平滑曲线收拢两端。该支点不等于场景 18% 灰。',
     geometry: '重新分配亮度轴上的间距',
     formula:
       'k = 2 × 对比强度。k = 0 时 E′ = E；k > 0 时 E′ = ½ + ½ · tanh(k · (E − ½)) / tanh(k/2)',
@@ -339,12 +361,14 @@ export function defaultState(): LabState {
     exportSamples: 'in-domain',
     strength: 1,
     density: 9,
-    source: 'srgb',
+    source: 'dwg-intermediate',
+    hdrPeak: 1000,
+    lookSpace: 'dwg-intermediate',
     plot: 'native',
     lutInput: { gamut: '', gamma: '', black: 0, white: 100 },
     lutOutput: { gamut: '', gamma: '', black: 0, white: 100 },
     lutHash: '',
-    target: 'oklab',
+    target: 'acescct',
     preserve: true,
     vectors: false,
     axes: true,

@@ -17,6 +17,8 @@ import {
   type Vec3,
 } from './model';
 import type { Reading } from './presentation';
+import { HDR_REFERENCE_WHITE_NITS } from './science/transfer';
+import { deltaEITP, inICtCpDomain, rec2020ToICtCp } from './science/ictcp';
 import { outsideVisibleStimulus } from './science/chromaticity';
 import { xyzToXy } from './science/linear';
 import { chromaticityDistance, xyToUvPrime } from './science/spectral';
@@ -24,29 +26,33 @@ import { convertColor, getTarget, type ColorTarget } from './targets';
 
 export interface ColorSamples {
   samples: Vec3[];
-  sourceColors: Vec3[];
-  outputColors: Vec3[];
+  sourceXyz: Vec3[];
+  outputXyz: Vec3[];
 }
 
-// Slices, LUT diagnostics and exports use the same unclipped sRGB grids.
+// Slices, LUT diagnostics and exports share the decoded XYZ D65 grids.
 // Each edit replaces the output array, so old conversions can be collected.
 const oklabGrids = new WeakMap<Vec3[], Vec3[]>();
 export function oklabSamples(colors: Vec3[]) {
   const cached = oklabGrids.get(colors);
   if (cached) return cached;
   const model = getTarget('oklab')!;
-  const grid = colors.map((point) => convertColor(point, model));
+  const grid = colors.map((point) => convertColor(point, model, 'xyz-d65'));
   oklabGrids.set(colors, grid);
   return grid;
 }
 
 /** Each array uses the original grid order, even in a filtered view. */
 export interface SampleSnapshot extends ColorSamples {
-  sourceXyz: Vec3[];
-  outputXyz: Vec3[];
+  /** Browser-only colour adapter inputs. No colorimetry is derived from these. */
+  sourceColors: Vec3[];
+  outputColors: Vec3[];
   selectedPoint: number;
   targetCoordinates: Vec3[];
+  stageInputs: Vec3[];
+  stageMixed: Vec3[];
   lutInputs: Vec3[];
+  lutDecodeInputs: Vec3[];
   visible?: boolean[];
   domainClipped: boolean[];
   outsideDisplay: boolean[];
@@ -83,6 +89,54 @@ export function sampleColorimetry(inputXyz: Vec3, outputXyz: Vec3 | undefined) {
   return { input, output, deltaUv };
 }
 
+export function absoluteBT2020(
+  xyz: Vec3,
+  white: number = HDR_REFERENCE_WHITE_NITS,
+) {
+  const linear = Color.Space.get('xyz-d65').to('rec2020-linear', xyz);
+  return linear.map((v) => v! * white) as Vec3;
+}
+
+/** Raw volume conversions preserve relative Y. For absolute light, resolve
+ * each display contract separately. A 100 nit white does not become a
+ * 203 nit source just because the other side uses a PQ scale. */
+export function sampleReferences(state: LabState) {
+  const reference = (id: string, sdrWhite = 100) => {
+    if (id === 'rec1886' || id === 'bt1886') return sdrWhite;
+    if (
+      [
+        'rec2100-pq',
+        'rec2100-hlg',
+        'ictcp-pq',
+        'zcam',
+        'jzazbz',
+        'pq',
+        'hlg',
+      ].includes(id)
+    )
+      return HDR_REFERENCE_WHITE_NITS;
+    return null;
+  };
+  const source = reference(state.source);
+  const output =
+    state.target === 'lut'
+      ? reference(state.lutOutput.gamma, state.lutOutput.white)
+      : (reference(state.target) ?? source);
+  const hdr =
+    state.source.startsWith('rec2100-') ||
+    (state.target === 'lut'
+      ? ['pq', 'hlg'].includes(state.lutOutput.gamma)
+      : reference(state.target) === HDR_REFERENCE_WHITE_NITS);
+  return { source, output, hdr };
+}
+
+function hdrDifference(a: Vec3, b: Vec3, white: number) {
+  const first = absoluteBT2020(a, white);
+  const second = absoluteBT2020(b, white);
+  if (!inICtCpDomain(first) || !inICtCpDomain(second)) return null;
+  return deltaEITP(rec2020ToICtCp(first), rec2020ToICtCp(second));
+}
+
 /** Use unclipped decoded colours, never the displayed 8-bit swatches. */
 function difference(a: Vec3, b: Vec3) {
   for (const xyz of [a, b]) {
@@ -105,7 +159,19 @@ export function sampleDifference(
 ) {
   if (state.pinned === null) return null;
   const a = state.pinned - 1;
+  const ref = sampleReferences(state);
   return {
+    hdr: ref.hdr,
+    sourceWhite: ref.source,
+    outputWhite: ref.output,
+    inputITP:
+      ref.hdr && ref.source
+        ? hdrDifference(data.sourceXyz[a], data.sourceXyz[selected], ref.source)
+        : null,
+    outputITP:
+      ref.hdr && ref.output && data.outputXyz.length
+        ? hdrDifference(data.outputXyz[a], data.outputXyz[selected], ref.output)
+        : null,
     input: difference(data.sourceXyz[a], data.sourceXyz[selected]),
     output: data.outputXyz.length
       ? difference(data.outputXyz[a], data.outputXyz[selected])
@@ -117,25 +183,32 @@ function comparisonReadout(
   values: NonNullable<ReturnType<typeof sampleDifference>>,
   pending: boolean,
 ) {
-  const row = (name: string, delta: typeof values.input) => [
+  const row = (
+    name: string,
+    delta: typeof values.input,
+    itp: number | null,
+  ) => [
     name,
     delta ? delta.deltaE2000.toFixed(3) : '—',
     delta ? delta.deltaEOK.toFixed(4) : '—',
+    ...(values.hdr ? [itp?.toFixed(3) ?? '—'] : []),
   ];
   return [
     readoutTable(
-      ['A ↔ B', 'ΔE₀₀', 'ΔEOK'],
+      ['A ↔ B', 'ΔE₀₀', 'ΔEOK', ...(values.hdr ? ['ΔEITP'] : [])],
       [
-        row('输入', values.input),
-        row(pending ? '待配置' : '输出', values.output),
+        row('输入', values.input, values.inputITP),
+        row(pending ? '待配置' : '输出', values.output, values.outputITP),
       ],
     ),
     el(
       'p',
       { class: 'inspector-hint' },
-      '显示裁剪前 · CIELAB D50 / Oklab D65 原单位。按相对白 Y = 1 比较，未作 HDR 感知评价。',
+      values.hdr
+        ? `ΔEITP 使用 PQ ICtCp。输入与输出的参考白分别为 ${values.sourceWhite ?? '未指定'}、${values.outputWhite ?? '未指定'} cd/m²。未指定或超出 BT.2020 的 0–10000 cd/m² 范围时省略。`
+        : '显示裁剪前 · CIELAB D50 / Oklab D65 原单位。按相对白 Y = 1 比较，未作 HDR 感知评价。',
       !values.input || (!pending && !values.output)
-        ? '超出可实现色度或相对亮度范围时省略色差。'
+        ? '超出可实现色度或相对亮度范围时省略 ΔE₀₀ 和 ΔEOK。'
         : '',
     ),
   ];
@@ -145,6 +218,7 @@ function comparisonReadout(
 function samplePresets(
   state: LabState,
   colors: Vec3[],
+  xyz: Vec3[],
   pick: (index: number) => void,
 ) {
   const n = state.density;
@@ -155,7 +229,7 @@ function samplePresets(
   // The closest sampled neutral is usually not exactly 18% reflective gray.
   const grays = Array.from({ length: n }, (_, i) => {
     const index = i * grayStride;
-    const y = convertColor(colors[index], getTarget('xyz-d65')!)[1];
+    const y = xyz[index][1];
     return { index, y };
   });
   const gray = grays.reduce((a, b) =>
@@ -177,7 +251,12 @@ function samplePresets(
     ['中灰', gray.index],
     ['白', r + g + b],
   ] as const) {
-    const name = label === '中灰' ? '最接近 18% 的灰阶' : label;
+    const name =
+      label === '中灰'
+        ? '最接近 18% 的灰阶'
+        : label === '白' && state.source.startsWith('rec2100-')
+          ? '峰值白'
+          : label;
     const chip = button(name, () => pick(index), { class: 'sample-chip' });
     chip.dataset.index = String(index);
     chip.title = name + ' · #' + (index + 1);
@@ -191,7 +270,13 @@ function samplePresets(
     'div',
     { class: 'sample-examples' },
     chips,
-    el('small', {}, `中灰取最接近 18% 的网格点 · Y = ${gray.y.toFixed(4)}`),
+    el(
+      'small',
+      {},
+      state.source.startsWith('rec2100-')
+        ? `中灰取最接近相对 Y = 0.18 的网格点 · ${(gray.y * HDR_REFERENCE_WHITE_NITS).toFixed(2)} cd/m²`
+        : `中灰取最接近 18% 的网格点 · Y = ${gray.y.toFixed(4)}`,
+    ),
   );
   if (
     state.source === 'srgb' &&
@@ -211,7 +296,7 @@ function samplePresets(
       ['红', r],
       ['蓝', b],
     ] as const) {
-      const l = convertColor(colors[i], getTarget('oklab')!)[0];
+      const l = convertColor(xyz[i], getTarget('oklab')!, 'xyz-d65')[0];
       const choice = button(label, () => pick(i), { class: 'segment' });
       choice.append(el('span', { class: 'mono' }, l.toFixed(4)));
       readings.append(choice);
@@ -233,7 +318,7 @@ function scaleNote(plot: ColorTarget, equalAxes: boolean) {
     return `${plot.layout} 图中距离不表示感知色差。`;
   if (!equalAxes) return plot.layout;
   let units = '笛卡尔坐标统一缩放';
-  if (['lab', 'lch', 'luv', 'lchuv'].includes(plot.kind))
+  if (['lab', 'lch', 'luv', 'lchuv', 'cam16-ucs'].includes(plot.kind))
     units = '明度与两个笛卡尔色度分量均除以 200';
   if (plot.kind === 'oklab' || plot.kind === 'oklch')
     units = 'L、a、b 均使用原始单位';
@@ -342,7 +427,7 @@ export function createSampleInspector(
         pin,
         swap,
       ),
-      samplePresets(state, data.sourceColors, pick),
+      samplePresets(state, data.sourceColors, data.sourceXyz, pick),
       hiddenPoints,
       comparison,
       el('span', { class: 'eyebrow' }, `源 · ${getTarget(state.source)!.name}`),
@@ -361,7 +446,7 @@ export function createSampleInspector(
         state.target === 'lut'
           ? 'LUT 原始输出（100%）'
           : state.target === 'stages'
-            ? '输出坐标 · 编码 sRGB（当前强度）'
+            ? `输出坐标 · ${getTarget(state.lookSpace)!.name}（当前强度）`
             : `终点坐标 · ${target!.name}`,
       ),
       coordinateGrid,
@@ -372,12 +457,12 @@ export function createSampleInspector(
             el(
               'span',
               { class: 'eyebrow' },
-              `${stageDefinition(state.selectedStage).name} · 编码 sRGB 输入 → 输出（总强度混合前）`,
+              `${stageDefinition(state.selectedStage).name} · ${getTarget(state.lookSpace)!.name} 输入 → 输出（总强度混合前）`,
             ),
             stageValues,
           )
         : null,
-      target ? warning : null,
+      warning,
       swatches,
       displayReadout,
       colorimetry,
@@ -397,7 +482,7 @@ export function createSampleInspector(
     const indices = pinned === null ? [selected] : [pinned, selected];
     const prefix = (i: number) => (pinned === null ? '' : 'AB'[i] + '  ');
     const target = getTarget(state.target);
-    if (target) {
+    {
       const messages: string[] = [];
       const warn = (flags: boolean[], message: string) => {
         const affected = indices.flatMap((point, i) =>
@@ -410,8 +495,22 @@ export function createSampleInspector(
       };
       warn(
         data.outsideAppearanceDomain,
-        `${data.appearanceModels} 输入域外。此刺激超出 CIE 1931 2° 物理可实现范围，或产生负锥体响应。所列模型坐标仅供追踪数值外推。`,
+        `${data.appearanceModels} 输入域外。此刺激超出 CIE 1931 2° 物理可实现范围、锥体响应范围或相应的 BT.2020 信号域。所列模型坐标仅供追踪数值外推。`,
       );
+      if (state.target === 'lut') {
+        const affected = indices.filter(
+          (i) => data.lutDecodeInputs[i] !== data.targetCoordinates[i],
+        );
+        for (const i of affected)
+          messages.push(
+            `#${i + 1} · ${state.lutOutput.gamma.toUpperCase()} 解码前限幅至 ${data.lutDecodeInputs[i].map(format).join(' / ')}。`,
+          );
+      }
+      if (state.target === 'stages')
+        warn(
+          data.stageMixed.map((p, i) => p !== data.targetCoordinates[i]),
+          '处理结果超出工作空间线性 ±65504，输出已限幅。',
+        );
       warn(
         data.conversionLoss,
         '目标转换存在颜色损失，输入与终点解码的相对 XYZ 超出往返容差。',
@@ -441,8 +540,12 @@ export function createSampleInspector(
       measure(
         sampleReading(pinned, 'A'),
         sampleReading(selected, 'B'),
-        ['ΔE₀₀ · 输入', delta.input?.deltaE2000.toFixed(3) ?? '—'],
-        ['ΔE₀₀ · 输出', delta.output?.deltaE2000.toFixed(3) ?? '—'],
+        delta.hdr
+          ? ['ΔEITP · 输入', delta.inputITP?.toFixed(3) ?? '—']
+          : ['ΔE₀₀ · 输入', delta.input?.deltaE2000.toFixed(3) ?? '—'],
+        delta.hdr
+          ? ['ΔEITP · 输出', delta.outputITP?.toFixed(3) ?? '—']
+          : ['ΔE₀₀ · 输出', delta.output?.deltaE2000.toFixed(3) ?? '—'],
       );
       comparison.replaceChildren(
         el(
@@ -485,7 +588,7 @@ export function createSampleInspector(
         ? triplets(data.lutInputs)
         : '待配置';
     if (state.target === 'stages') {
-      let values = indices.map((point) => data.sourceColors[point]);
+      let values = indices.map((point) => data.stageInputs[point]);
       for (const stage of state.stages) {
         const next = values.map((rgb) => applyStage(rgb, stage));
         if (stage.id === state.selectedStage) {
@@ -531,6 +634,24 @@ export function createSampleInspector(
         ]),
       ),
     );
+    const ref = sampleReferences(state);
+    if (ref.source || ref.output) {
+      const nits = (v: typeof measurement.output, white: number | null) =>
+        v && white && v.xyz[1] >= 0 ? formatReadout(v.xyz[1] * white, 3) : '—';
+      measurements.append(
+        readoutTable(
+          ['cd/m²', '输入', '输出'],
+          [
+            ['Y = 1', String(ref.source ?? '—'), String(ref.output ?? '—')],
+            [
+              '样本 Y',
+              nits(measurement.input, ref.source),
+              nits(measurement.output, ref.output),
+            ],
+          ],
+        ),
+      );
+    }
     swatches.replaceChildren(
       ...[
         { label: '输入色样', rgb: data.sourceColors[selected], y: before[1] },
@@ -568,7 +689,11 @@ export function createSampleInspector(
       ? ''
       : `输出色样 · ${displayName} 裁剪前 ${toDisplay(rgb).map(format).join(' / ')} → 8-bit ${displayChannels(rgb).join(' / ')}`;
 
-    const labels = target?.channels ?? ['R', 'G', 'B'];
+    const labels =
+      target?.channels ??
+      (state.target === 'stages'
+        ? getTarget(state.lookSpace)!.channels
+        : ['R', 'G', 'B']);
     if (pinned === null) {
       const coords = data.targetCoordinates[selected];
       const name =
@@ -645,6 +770,13 @@ export function conversionEvidence(state: LabState) {
     rows.push([
       '独立对照',
       'Colour 0.4.4 · 白 203 cd/m²，参考样本前向分量容差 10⁻⁶。输入域外的外推点单列。',
+    ]);
+  } else if (kind === 'cam16-ucs' || kind === 'ictcp-pq') {
+    rows.push([
+      '独立对照',
+      kind === 'cam16-ucs'
+        ? 'Colour 0.4.4 · CAM16-UCS，平均环绕，D65、Yb = 20、LA = 4.07 cd/m²。'
+        : 'Colour 0.4.4 · 95 组线性 BT.2020 信号。ΔEITP 使用 720 倍欧氏距离，Cₜ 分量减半。',
     ]);
   } else if (kind === 'lms' || kind === 'ipt') {
     rows.push([

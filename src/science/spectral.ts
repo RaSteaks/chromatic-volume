@@ -1,6 +1,14 @@
 import spectral from '../data/spectral.json' with { type: 'json' };
 import type { Vec3 } from '../model';
-import { bradford, D65, xyzToXy } from './linear';
+import { bradford, D65, xyzToXy, xyToUv, uvToXy } from './linear';
+// Coordinate conversions are also used on their own by the monitor.
+export {
+  xyToUv,
+  uvToXy,
+  xyToUvPrime,
+  uvPrimeToXy,
+  chromaticityDistance,
+} from './linear';
 
 export type Spectrum = number[];
 export const WAVELENGTHS: number[] = spectral.cmf.x.map(
@@ -114,31 +122,6 @@ export function daylightXy(temperature: number): [number, number] {
       ? -4.607e9 / t ** 3 + 2.9678e6 / t ** 2 + 0.09911e3 / t + 0.244063
       : -2.0064e9 / t ** 3 + 1.9018e6 / t ** 2 + 0.24748e3 / t + 0.23704;
   return [x, -3 * x * x + 2.87 * x - 0.275];
-}
-export function xyToUv([x, y]: [number, number]): [number, number] {
-  const d = -2 * x + 12 * y + 3;
-  return [(4 * x) / d, (6 * y) / d];
-}
-export function uvToXy([u, v]: [number, number]): [number, number] {
-  const d = 2 * u - 8 * v + 4;
-  return [(3 * u) / d, (2 * v) / d];
-}
-/** CIE 1976 u′v′. */
-export function uvPrimeToXy([u, v]: [number, number]): [number, number] {
-  const d = 6 * u - 16 * v + 12;
-  return [(9 * u) / d, (4 * v) / d];
-}
-/** CIE 1976 u′v′. */
-export function xyToUvPrime(xy: [number, number]): [number, number] {
-  const [u, v] = xyToUv(xy);
-  return [u, 1.5 * v];
-}
-/** CIE 1976 chromaticity distance. Unlike signed Duv, both points are
- * specified by the caller and neither needs to lie on the Planckian locus. */
-export function chromaticityDistance(a: [number, number], b: [number, number]) {
-  const p = xyToUvPrime(a);
-  const q = xyToUvPrime(b);
-  return Math.hypot(p[0] - q[0], p[1] - q[1]);
 }
 /** Iso-temperature line through the Planckian locus, ±Duv in CIE 1960 uv. */
 export function isotherm(

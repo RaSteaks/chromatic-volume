@@ -8,6 +8,25 @@ export interface Topic {
 
 export const topics: Topic[] = [
   {
+    id: 'scene-to-screen',
+    name: '从摄影机到监看',
+    question: '同一档曝光在 Log、调色空间和交付信号中如何变化？',
+    steps: [
+      {
+        figure: 'pipeline',
+        task: '选 18% 灰，切换 LogC4 与 S-Log3。比较摄影机 G′ 码值和解码后的相对 Y。',
+      },
+      {
+        figure: 'workspace',
+        task: '选一个彩色色块，把饱和度调至 1.30。在相同监看条件下，对照 DWG 和 ACEScct 的输出。',
+      },
+      {
+        figure: 'monitor',
+        task: '固定调色结果，比较 SDR 与 PQ 的绝对亮度。切换 Legal 与 Full，观察码值和亮度各自的变化。',
+      },
+    ],
+  },
+  {
     id: 'lighting',
     name: '灯光匹配',
     question: '两盏灯都标 5600 K，为什么拍出来颜色不同？',

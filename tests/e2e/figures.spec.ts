@@ -19,7 +19,9 @@ test('the pipeline is the only navigation', async ({ page }) => {
   await expect(page.locator('.stage-tab[aria-current="page"]')).toHaveText(
     '拍摄',
   );
-  await expect(page.locator('.figure-heading h1')).toHaveText('黑体辐射');
+  await expect(page.locator('.figure-heading h1')).toHaveText(
+    '摄影机输入与曝光',
+  );
   // The wordmark adds no navigation target. Only the three stages are links.
   await expect(page.locator('.instrument-name')).toHaveText('Chromatic Volume');
   await expect(page.locator('.stage-nav a')).toHaveCount(3);
@@ -29,7 +31,9 @@ test('the pipeline is the only navigation', async ({ page }) => {
     ),
   ).toHaveCount(0);
   await page.getByRole('link', { name: '调色', exact: true }).click();
-  await expect(page.locator('.figure-heading h1')).toHaveText('CIE 色度图');
+  await expect(page.locator('.figure-heading h1')).toHaveText(
+    'DWG 与 ACEScct 对照',
+  );
   // A volume figure in the list opens the workbench in the same stage.
   await page.locator('.figure-link[data-figure="oklab"]').click();
   await expect(page.locator('canvas').first()).toHaveAttribute(
@@ -329,6 +333,7 @@ test('curve code values switch between full and legal range', async ({
 }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/?fig=transfer');
+  await page.locator('#curve-srgb').check();
   const srgb = page.locator('.curve-table span').filter({ hasText: 'sRGB' });
   // Cursor at diffuse white: sRGB is at full signal.
   await expect(srgb.locator('small')).toContainText('码值 1023');
@@ -434,6 +439,7 @@ test('transfer curves switch to extrapolation at their own nominal peaks', async
   page,
 }) => {
   await page.goto('/?fig=transfer');
+  await page.getByLabel('曲线组', { exact: true }).selectOption('all');
   const cursor = page.getByRole('slider', { name: '曝光游标' });
   const rows = page
     .locator('.curve-table > span')
@@ -669,7 +675,7 @@ test('Look tracking follows the colour toggle and exports only applicable metada
       ctx.font = '13px sans-serif';
       ctx.fillStyle = '#efefef';
       ctx.fillText(
-        'DISPLAY: sRGB | AXES: Equal-unit axes | DOTS: Flat | COLORS: Actual output',
+        'CANVAS: sRGB | WORKING: DaVinci Wide Gamut / Intermediate | AXES: Equal-unit axes | DOTS: Flat | COLORS: Actual output',
         40,
         835,
       );
@@ -791,6 +797,13 @@ test('AgX curves and lattice swatches share the sRGB display encoding', async ({
       .locator('.curve-table span')
       .filter({ hasText: 'AgX' })
       .locator('code'),
+  ).toHaveText('0.5265');
+  await page.getByRole('button', { name: 'sRGB', exact: true }).click();
+  await expect(
+    page
+      .locator('.curve-table span')
+      .filter({ hasText: 'AgX' })
+      .locator('code'),
   ).toHaveText(/^0\.500/);
   await page.screenshot({
     path: 'artifacts/fix-agx-curve.png',
@@ -872,7 +885,7 @@ test('Bayer figure displays reconstruction and PSNR in the documented domain', a
 }) => {
   await page.goto('/?fig=bayer');
   await expect(page.locator('.figure-readout')).toContainText(
-    'PSNR（sRGB 编码域）12.9 dB',
+    'PSNR（线性 RGB）12.65 dB',
   );
   await page
     .getByRole('button', { name: '双线性去马赛克', exact: true })
@@ -910,7 +923,7 @@ test('exported PNG labels match comparison and common plotting models', async ({
     {
       figure: 'ipt',
       plot: 'xyz-d65',
-      leftTitle: 'SOURCE: sRGB',
+      leftTitle: 'SOURCE: Rec.709 · BT.1886',
       leftPlot: 'CIE XYZ · D65',
       rightPlot: 'CIE XYZ · D65',
     },
@@ -1026,7 +1039,7 @@ test('a comparison model does not change the source → target morph', async ({
   );
   await page.locator('#compare').selectOption('');
   await expect(page.locator('.volume-heading').first()).toContainText(
-    '源：sRGB',
+    '源：Rec.709 · BT.1886',
   );
   await expect
     .poll(() => right.evaluate((c: HTMLCanvasElement) => c.toDataURL()))

@@ -2,6 +2,8 @@ import rec709Preset from '../data/aces2-rec709-100nit.json' with { type: 'json' 
 import type { Vec3 } from '../model';
 import {
   bradford,
+  D65,
+  D65_XY,
   invert,
   primariesMatrix,
   product,
@@ -9,12 +11,12 @@ import {
   type Mat3,
 } from './linear';
 
-// ACES 2.0 Output Transform, SDR 100 cd/m² with Rec.709 limiting primaries and
-// D65 white (Output.Academy.Rec709-D65_100nit_in_Rec709-D65_sRGB-Piecewise).
+// ACES 2.0 Output Transform for D65 limiting gamuts. The rendering limit,
+// peak luminance and display encoding are independent preset parameters.
 // Ported from the reference CTL in aces-core: Lib.Academy.OutputTransform and
 // Lib.Academy.Tonescale (transform IDs …:v2.0:…a2.v1). Forward path:
 // ACES2065-1 → JMh (simplified Hellwig 2022 CAM) → tonescale on J → chroma
-// compression on M → gamut compression toward a hue-dependent focus → Rec.709.
+// compression on M → gamut compression toward a hue-dependent focus → RGB.
 // The CTL multiplies row vectors (v · M); matrices here keep that convention.
 
 type XY = [number, number];
@@ -36,12 +38,24 @@ const AP1: Chromaticities = {
   blue: [0.128, 0.044],
   white: [0.32168, 0.33767],
 };
-const REC709: Chromaticities = {
-  red: [0.64, 0.33],
-  green: [0.3, 0.6],
-  blue: [0.15, 0.06],
-  white: [0.3127, 0.329],
-};
+export const aces2Primaries = {
+  'BT.709': [
+    [0.64, 0.33],
+    [0.3, 0.6],
+    [0.15, 0.06],
+  ],
+  'P3-D65': [
+    [0.68, 0.32],
+    [0.265, 0.69],
+    [0.15, 0.06],
+  ],
+  'BT.2020': [
+    [0.708, 0.292],
+    [0.17, 0.797],
+    [0.131, 0.046],
+  ],
+} satisfies Record<string, [XY, XY, XY]>;
+type Limit = keyof typeof aces2Primaries;
 const CAM16: Chromaticities = {
   red: [0.8336, 0.1735],
   green: [2.3854, -1.4659],
@@ -602,21 +616,26 @@ function buildReachTable(p: Pick<ODTParams, 'limitJMax' | 'reach'>) {
   return table;
 }
 
-function initODT(): ODTParams {
+// The AP1 reach depends only on the peak. P3 and BT.2020 share its 360
+// binary searches, while the limiting hue and cusp grids remain distinct.
+const reachByPeak = new Map<number, Float64Array>();
+function initODT(
+  peak: number,
+  gamut: Limit,
+  gamutCusps: number[][],
+): ODTParams {
   // OCIO fits the upper hull to these exact cusp coordinates. Recover the
   // float32 texture coefficients together, then use double precision for
   // hue placement, interpolation and the per-sample transform.
-  const peak = SDR_PEAK;
-  const rows = rec709Preset.gamutCusps.map(
-    (row) => row.map(Math.fround) as Vec3,
-  );
+  const rows = gamutCusps.map((row) => row.map(Math.fround) as Vec3);
   const input = initJMh(AP0);
-  const ts = SDR_TONESCALE;
+  const ts = peak === SDR_PEAK ? SDR_TONESCALE : initTonescale(peak);
+  const [red, green, blue] = aces2Primaries[gamut];
   const p = {
     peak,
     input,
     reach: initJMh(AP1),
-    limit: initJMh(REC709),
+    limit: initJMh({ red, green, blue, white: D65_XY }),
     cusps: [rows[TABLE - 1], ...rows, rows[0]],
     ts,
     limitJMax: yToJ(peak, input),
@@ -633,9 +652,11 @@ function initODT(): ODTParams {
       FOCUS_DISTANCE + FOCUS_DISTANCE * FOCUS_DISTANCE_SCALING * ts.logPeak,
     lowerHullGammaInv: 1 / (1.14 + 0.07 * ts.logPeak),
   };
+  const reachM = reachByPeak.get(peak) ?? buildReachTable(p);
+  reachByPeak.set(peak, reachM);
   return {
     ...p,
-    reachM: buildReachTable(p),
+    reachM,
     hues: buildHueTable(sortedCubeHues(p)),
   };
 }
@@ -643,28 +664,51 @@ function initODT(): ODTParams {
 // Linear Rec.709 (D65) → ACES2065-1 (AP0, ACES white), Bradford adaptation,
 // as the ACES "Linear Rec.709 (sRGB)" colour space conversion.
 const ACES_WHITE = xyToXYZ(AP0.white);
-const D65_WHITE = xyToXYZ(REC709.white);
 // With fixed whites the whole conversion is linear. Adapt the three
-// primary vectors once; each row is the AP0 image of a Rec.709 primary.
+// basis vectors once, both for arbitrary scene XYZ and the Rec.709 chart.
 const XYZ_TO_AP0 = invert(rgbToXyz(AP0));
-const REC709_TO_AP0 = rgbToXyz(REC709).map((primary) =>
-  vm(bradford(primary, D65_WHITE, ACES_WHITE), XYZ_TO_AP0),
-) as Mat3;
+const XYZ_D65_TO_AP0 = (
+  [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ] as Mat3
+).map((primary) => vm(bradford(primary, D65, ACES_WHITE), XYZ_TO_AP0)) as Mat3;
+const REC709_TO_AP0 = product(
+  transpose(primariesMatrix(aces2Primaries['BT.709'], D65_XY)),
+  XYZ_D65_TO_AP0,
+);
 const AP0_TO_AP1 = product(rgbToXyz(AP0), invert(rgbToXyz(AP1)));
 const AP1_TO_AP0 = invert(AP0_TO_AP1);
 
-let params: ODTParams | undefined;
-const odt = () => (params ??= initODT());
+/** Scene-relative D65 XYZ (diffuse grey Y = 0.18) → ACES2065-1. */
+export const aces2065FromXyzD65 = (xyz: Vec3) => vm(xyz, XYZ_D65_TO_AP0);
+
+/** Each combination of peak and limiting primaries needs its own fitted cusps.
+ * Cache the expensive AP1 reach and hue grids on first use. The resulting
+ * linear RGB is unclamped and always in units of 100 cd/m², including HDR. */
+export function createAces2Output(
+  peak: 100 | 1000 | 4000,
+  gamut: Limit,
+  gamutCusps: number[][],
+) {
+  let params: ODTParams | undefined;
+  return (aces: Vec3): Vec3 => {
+    const p = (params ??= initODT(peak, gamut, gamutCusps));
+    const ap1 = vm(aces, AP0_TO_AP1).map((v) =>
+      Math.min(Math.max(v, 0), p.ts.forwardLimit),
+    ) as Vec3;
+    const JMh = rgbToJMh(vm(ap1, AP1_TO_AP0), p.input);
+    return jmhToRgb(gamutCompressFwd(tonemapAndCompress(JMh, p), p), p.limit);
+  };
+}
 
 /** ACES2065-1 → Rec.709 linear display light, 1 = 100 cd/m², unclamped. */
-export function aces2OutputFromAP0(aces: Vec3): Vec3 {
-  const p = odt();
-  const ap1 = vm(aces, AP0_TO_AP1).map((v) =>
-    Math.min(Math.max(v, 0), p.ts.forwardLimit),
-  ) as Vec3;
-  const JMh = rgbToJMh(vm(ap1, AP1_TO_AP0), p.input);
-  return jmhToRgb(gamutCompressFwd(tonemapAndCompress(JMh, p), p), p.limit);
-}
+export const aces2OutputFromAP0 = createAces2Output(
+  SDR_PEAK,
+  'BT.709',
+  rec709Preset.gamutCusps,
+);
 
 /** Linear Rec.709 scene → linear Rec.709 display (0–1, clamped). */
 export function aces2(rgb: Vec3): Vec3 {
@@ -693,9 +737,14 @@ const CODE_BREAK = OFFSET / (GAMMA - 1);
 const LINEAR_BREAK = ((CODE_BREAK + OFFSET) / (1 + OFFSET)) ** GAMMA;
 const TOE_SLOPE = CODE_BREAK / LINEAR_BREAK;
 
+/** ACES sRGB-Piecewise inverse EOTF for a display-linear 0–1 channel. */
+export function aces2SrgbCode(v: number) {
+  return v < LINEAR_BREAK
+    ? v * TOE_SLOPE
+    : (1 + OFFSET) * v ** (1 / GAMMA) - OFFSET;
+}
+
 /** Linear Rec.709 scene → ACES 2.0 Rec.709-D65 100 nit sRGB-Piecewise codes. */
 export function aces2Srgb(rgb: Vec3): Vec3 {
-  return aces2(rgb).map((v) =>
-    v < LINEAR_BREAK ? v * TOE_SLOPE : (1 + OFFSET) * v ** (1 / GAMMA) - OFFSET,
-  ) as Vec3;
+  return aces2(rgb).map(aces2SrgbCode) as Vec3;
 }

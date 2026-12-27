@@ -11,23 +11,38 @@ export const cameraTransfers = [
   { id: 'dlog', name: 'DJI D-Log（非 D-Log M）' },
 ] as const;
 export type CameraTransfer = (typeof cameraTransfers)[number]['id'];
-export const cameraPresets = [
-  { name: 'ARRI AWG3 / LogC3 · EI 800', gamut: 'camera-arri3', gamma: 'logc3' },
-  { name: 'ARRI AWG4 / LogC4', gamut: 'camera-arri4', gamma: 'logc4' },
-  { name: 'Sony S-Gamut3 / S-Log3', gamut: 'camera-sgamut3', gamma: 'slog3' },
-  {
+// The named volume spaces and the LUT contract picker share these exact pairs.
+export const cameraEncodings = {
+  'arri-logc4': {
+    name: 'ARRI AWG4 / LogC4',
+    gamut: 'camera-arri4',
+    gamma: 'logc4',
+  },
+  'sony-slog3-cine': {
     name: 'Sony S-Gamut3.Cine / S-Log3',
     gamut: 'camera-sgamut3cine',
     gamma: 'slog3',
   },
-  { name: 'Canon Cinema Gamut / Log 2', gamut: 'camera-canon', gamma: 'clog2' },
-  { name: 'Canon Cinema Gamut / Log 3', gamut: 'camera-canon', gamma: 'clog3' },
-  { name: 'Panasonic V-Gamut / V-Log', gamut: 'camera-vgamut', gamma: 'vlog' },
-  {
+  'red-log3g10': {
     name: 'REDWideGamutRGB / Log3G10',
     gamut: 'camera-redwide',
     gamma: 'log3g10',
   },
+  'canon-clog2': {
+    name: 'Canon Cinema Gamut / Log 2',
+    gamut: 'camera-canon',
+    gamma: 'clog2',
+  },
+} as const;
+export const cameraPresets = [
+  { name: 'ARRI AWG3 / LogC3 · EI 800', gamut: 'camera-arri3', gamma: 'logc3' },
+  cameraEncodings['arri-logc4'],
+  { name: 'Sony S-Gamut3 / S-Log3', gamut: 'camera-sgamut3', gamma: 'slog3' },
+  cameraEncodings['sony-slog3-cine'],
+  cameraEncodings['canon-clog2'],
+  { name: 'Canon Cinema Gamut / Log 3', gamut: 'camera-canon', gamma: 'clog3' },
+  { name: 'Panasonic V-Gamut / V-Log', gamut: 'camera-vgamut', gamma: 'vlog' },
+  cameraEncodings['red-log3g10'],
   {
     name: 'Blackmagic Wide Gamut / Film Gen 5',
     gamut: 'camera-blackmagic',

@@ -8,14 +8,18 @@ import { cameraPresets } from './camera-transfers';
 import {
   decodeRgb,
   encodingReady,
+  filmEncodings,
   gamuts,
   transfers,
   managedLut,
+  lutDecodeInput,
   type LutEncoding,
 } from './color-management';
 import { button, el, icon, slider, stepNote, toggle } from './dom';
 import {
+  commonPlots,
   createStages,
+  lookSpaces,
   defaultState,
   MAX_ZOOM,
   MIN_ZOOM,
@@ -23,6 +27,7 @@ import {
   moveStage,
   stageDefinition,
   transform,
+  type LabState,
   type Vec3,
 } from './model';
 import { decodeState, stateUrl } from './state';
@@ -34,6 +39,7 @@ import {
   getTarget,
   targetPosition,
   plotGuides,
+  sourceRange,
   type ColorTarget,
 } from './targets';
 import { readCubeFile, type CubeLut } from './lut';
@@ -44,6 +50,7 @@ import { analysisDownloads } from './analysis-export';
 import { insight, readings, renderHighlight } from './figures/highlight';
 import { createSampleFilter } from './sample-filter';
 import {
+  absoluteBT2020,
   createSampleInspector,
   conversionEvidence,
   type SampleSnapshot,
@@ -57,6 +64,8 @@ import {
   type VolumeFigure,
 } from './volume-figures';
 import { outsideVisibleStimulus } from './science/chromaticity';
+import { gradingSignal } from './science/grading';
+import { inICtCpDomain } from './science/ictcp';
 import { hasNegativeHdrCone } from './science/zcam';
 import {
   figureNav,
@@ -88,7 +97,10 @@ let originPositions = sourcePositions;
 let targetCoordinates: Vec3[] = [];
 let endpointPositions: Vec3[] = [];
 let targetPositions: Vec3[] = [];
-// Before strength mixing, stages use encoded sRGB and LUTs use linear XYZ.
+// The display adapter never feeds a working grade. Stage inputs and raw
+// mixtures stay in the selected encoding, while LUTs mix in linear XYZ.
+let stageInputs: Vec3[] = [];
+let stageMixed: Vec3[] = [];
 let lookEndpoint: Vec3[] = [];
 let outputColors: Vec3[] = [];
 // The decoded endpoint stays independent of screen encoding and point
@@ -117,6 +129,7 @@ let lut: CubeLut | null = null;
 // fingerprint for future links without changing which file this replay expects.
 let expectedLutHash = state.target === 'lut' ? state.lutHash : '';
 let lutInputs: Vec3[] = [];
+let lutDecodeInputs: Vec3[] = [];
 let clippedInputs = 0;
 // File reads can span several frames. Encoding changes remount the inspector,
 // so the current request and its status must outlive any one file input.
@@ -146,7 +159,7 @@ const leftCaption = el('span');
 const rightTitle = el('strong');
 const rightCaption = el('span');
 const rightMode = el('span', { class: 'volume-caption' });
-const sourceTitle = el('strong', {}, '源：sRGB');
+const sourceTitle = el('strong');
 const viewStatus = el('span', { class: 'volume-caption' }, 'D65 · 编码 RGB');
 const heading = el('h1', {});
 const conditions = el('p', { class: 'figure-conditions' });
@@ -172,9 +185,9 @@ const leftCanvas = el(
   {
     tabindex: 0,
     role: 'img',
-    'aria-label': '源 sRGB 三维色体积；方向键旋转，加减号缩放，Home 重置',
+    'aria-label': '源三维色体积；方向键旋转，加减号缩放，Home 重置',
   },
-  'sRGB 颜色采样的三维点阵。',
+  '源色彩空间的三维点阵。',
 );
 const rightCanvas = el(
   'canvas',
@@ -434,7 +447,10 @@ function updateModel() {
 
   domainClipped = [];
   lutInputs = [];
+  lutDecodeInputs = [];
   lookEndpoint = [];
+  stageInputs = [];
+  stageMixed = [];
   endpointPositions = [];
   conversionLoss = [];
   outsideAppearanceDomain = [];
@@ -453,12 +469,16 @@ function updateModel() {
     outputColors = targetCoordinates.map((point) =>
       convertColor(point, srgb, target.id),
     );
-    const hdrPlots = [target, compared].flatMap((model) =>
-      model && (model.kind === 'zcam' || model.kind === 'jzazbz')
-        ? [model.name]
-        : [],
+    const appearances = [target, compared].filter(
+      (model): model is ColorTarget =>
+        !!model &&
+        ['zcam', 'jzazbz', 'cam16-ucs', 'ictcp-pq'].includes(model.kind),
     );
-    appearanceModels = [...new Set(hdrPlots)].join(' / ');
+    appearanceModels = [...new Set(appearances.map((m) => m.name))].join(' / ');
+    const checkCones = appearances.some(
+      (m) => m.kind === 'zcam' || m.kind === 'jzazbz',
+    );
+    const checkICtCp = appearances.some((m) => m.kind === 'ictcp-pq');
     outputXyz = targetCoordinates.map((point) =>
       convertColor(point, xyz, target.id),
     );
@@ -466,7 +486,9 @@ function updateModel() {
       const before = sourceXyz[index];
       if (appearanceModels)
         outsideAppearanceDomain.push(
-          outsideVisibleStimulus(before) || hasNegativeHdrCone(before),
+          outsideVisibleStimulus(before) ||
+            (checkCones && hasNegativeHdrCone(before)) ||
+            (checkICtCp && !inICtCpDomain(absoluteBT2020(before))),
         );
       // Require every XYZ difference to be within tolerance. A non-finite
       // result on either side also fails this comparison.
@@ -474,6 +496,12 @@ function updateModel() {
         (value, axis) => Math.abs(value - after[axis]) <= 1e-7,
       );
     });
+  } else if (state.target === 'stages') {
+    const working = getTarget(state.lookSpace)!;
+    stageInputs =
+      state.source === working.id
+        ? samples
+        : samples.map((point) => convertColor(point, working, state.source));
   } else if (state.target === 'lut' && lutReady()) {
     const results = sourceXyz.map((point) =>
       managedLut(
@@ -486,6 +514,7 @@ function updateModel() {
       ),
     );
     lutInputs = results.map((result) => result.input);
+    lutDecodeInputs = results.map((result) => result.decodeInput);
     targetCoordinates = results.map((result) => result.output);
     lookEndpoint = results.map((result) => result.xyz);
     domainClipped = results.map((result) => result.clipped);
@@ -516,26 +545,41 @@ function updateOutput(
 ) {
   if (isLook()) {
     const isLut = state.target === 'lut';
-    if (!isLut && change !== 'strength')
-      lookEndpoint = sourceColors.map((point) =>
-        transform(point, state.stages, 1),
-      );
-    const mixed = mixGrid(isLut ? sourceXyz : sourceColors, lookEndpoint);
     // Keep raw LUT coordinates for readouts even at zero strength.
     if (isLut) {
-      outputXyz = mixed;
-      outputColors = mixed.map((point) => convertColor(point, srgb, xyz.id));
+      outputXyz = mixGrid(sourceXyz, lookEndpoint);
+      outputColors = outputXyz.map((point) =>
+        convertColor(point, srgb, xyz.id),
+      );
     } else {
-      targetCoordinates = mixed;
-      outputColors = mixed;
-      outputXyz =
-        mixed === sourceColors
-          ? sourceXyz
-          : mixed.map((point) => convertColor(point, xyz));
+      if (change !== 'strength')
+        lookEndpoint = stageInputs.map((point) =>
+          transform(point, state.stages, 1),
+        );
+      stageMixed = mixGrid(stageInputs, lookEndpoint);
+      targetCoordinates = stageMixed.map((point) =>
+        gradingSignal(point, state.lookSpace),
+      );
+      const unchanged = (value: Vec3, i: number) =>
+        value.every((v, axis) => v === stageInputs[i][axis]);
+      outputXyz = targetCoordinates.map((point, i) =>
+        unchanged(point, i)
+          ? sourceXyz[i]
+          : convertColor(point, xyz, state.lookSpace),
+      );
+      outputColors = targetCoordinates.map((point, i) =>
+        unchanged(point, i)
+          ? sourceColors[i]
+          : convertColor(point, srgb, state.lookSpace),
+      );
     }
     const plot = endpointPlotModel();
+    const mixed = isLut ? outputXyz : targetCoordinates;
     targetPositions = mixed.map((point) =>
-      plotPosition(convertColor(point, plot, isLut ? xyz.id : srgb.id), plot),
+      plotPosition(
+        convertColor(point, plot, isLut ? xyz.id : state.lookSpace),
+        plot,
+      ),
     );
   }
   outsideDisplay = outputColors.map(
@@ -543,7 +587,7 @@ function updateOutput(
   );
   if (change === 'model' || state.isolation !== 'all') updateIsolation();
   if (change === 'model' || state.slice !== 'off')
-    section.update(sourceColors, outputColors);
+    section.update(sourceXyz, outputXyz);
   if (state.target === 'lut') updateLutDiagnostics();
   if (change === 'model') updateLabels();
   else updateModelStatus();
@@ -572,11 +616,24 @@ function updateMappingFrame() {
     }
   }
   const left = sourcePlotModel();
-  chromaView.disabled = current?.kind !== 'ycbcr' && left.kind !== 'ycbcr';
+  chromaView.disabled = ![current, left].some(
+    (model) => model?.kind === 'ycbcr' || model?.kind === 'ictcp-pq',
+  );
+}
+function samplingNote() {
+  const [low, high] = sourceRange(state.source, state.hdrPeak);
+  if (state.source === 'rec2100-pq')
+    return `PQ 0–${high.toFixed(4)} · 峰值 ${state.hdrPeak} cd/m²`;
+  if (state.source === 'rec2100-hlg') return 'HLG 0–1 · 峰值 1000 cd/m²';
+  if (getTarget(state.source)?.kind === 'log')
+    return `线性 0–1 · 编码 ${low.toFixed(4)} 至 ${high.toFixed(4)}`;
+  return '各通道在 0–1 范围等距采样';
 }
 function updateLabels() {
   const source = getTarget(state.source)!;
   const compared = compareModel();
+  peakControl.hidden = state.source !== 'rec2100-pq';
+  peakSelect.value = String(state.hdrPeak);
   sourceTitle.textContent = compared
     ? `对照：${compared.name}`
     : `源：${source.name}`;
@@ -595,11 +652,12 @@ function updateLabels() {
   rightTitle.textContent = `目标：${targetName}`;
   leftCaption.textContent =
     compared?.channels.join(' / ') ??
-    `R / G / B · ${state.density} × ${state.density} × ${state.density}`;
+    `${source.channels.join(' / ')} · ${state.density} × ${state.density} × ${state.density}`;
   let explanation: string;
   if (state.plot !== 'native') {
     rightMode.textContent = `统一 ${endpoint.name}`;
-    viewStatus.textContent = rightMode.textContent;
+    viewStatus.textContent =
+      source.id === endpoint.id ? source.white : rightMode.textContent;
     leftCaption.textContent = `绘图：${endpoint.name} · ${axisScale(endpoint).label}`;
     rightCaption.textContent = leftCaption.textContent;
     if (!target) {
@@ -622,7 +680,9 @@ function updateLabels() {
   updateMappingFrame();
   exportSampleControl.hidden = !outsideAppearanceDomain.some(Boolean);
   exportSampleSelect.value = state.exportSamples;
-  chromaView.hidden = endpoint.kind !== 'ycbcr' && compared?.kind !== 'ycbcr';
+  chromaView.hidden = ![endpoint, compared].some(
+    (model) => model?.kind === 'ycbcr' || model?.kind === 'ictcp-pq',
+  );
   strength.input.setAttribute('aria-label', isLook() ? '处理强度' : '映射进度');
   strength.element.querySelector('label')!.textContent = isLook()
     ? '处理强度'
@@ -634,12 +694,17 @@ function updateLabels() {
   const rightScale = axisScale(endpoint).label;
   conditions.textContent = [
     `${source.name} ${state.density}³ 均匀采样`,
+    ...(source.kind === 'log' || source.id.startsWith('rec2100-')
+      ? [samplingNote()]
+      : []),
     target
       ? `${target.name} · 参考白 ${target.white}`
       : state.target === 'lut'
         ? `3D LUT · ${state.interpolation === 'tetrahedral' ? '四面体' : '三线性'}插值`
-        : '教学近似处理阶段',
-    state.plot === 'native' ? '端点原生坐标' : `统一 ${endpoint.name}`,
+        : `Look · ${state.lookSpace === 'dwg-intermediate' ? 'DWG / Intermediate' : getTarget(state.lookSpace)!.name}`,
+    state.plot === 'native'
+      ? '端点原生坐标'
+      : `统一 ${endpoint.id === 'dwg-intermediate' ? 'DWG / Intermediate' : endpoint.name}`,
     leftScale === rightScale
       ? rightScale
       : `${compared ? '对照图' : '源图'}${leftScale} · 目标图${rightScale}`,
@@ -658,23 +723,32 @@ function updateLabels() {
         highlight = `同一批 ${source.name} 采样转换为 ${target.name} 坐标。显示域外的样本保留其计算坐标。`;
     }
     renderHighlight(modelHighlight, highlight ?? target.description);
+  } else if (state.target === 'stages') {
+    renderHighlight(
+      modelHighlight,
+      activeFigure?.highlight ??
+        '选择处理空间计算调色阶段。绘图空间只决定观察坐标，两侧始终采用同一标尺。',
+    );
   } else {
-    // Topic links may change while a Look has detached the highlight.
+    // Topic links may change while the LUT inspector detaches the highlight.
     modelHighlight.replaceChildren();
   }
   updateModelStatus();
 }
 function updateModelStatus() {
   const displayCount = `${outsideDisplay.filter(Boolean).length} 个目标点超出 ${displayName} 显示范围`;
+  const limited = lutDecodeInputs.filter(
+    (p, i) => p !== targetCoordinates[i],
+  ).length;
   modelStatus.textContent = !isLook()
     ? `${samples.length.toLocaleString('zh-CN')} 个采样点 · ${displayCount} · ${conversionLoss.filter(Boolean).length} 点在目标转换中损失颜色（相对 XYZ 往返容差 10⁻⁷）${appearanceDomainNote()}`
     : state.target === 'lut'
       ? lut
         ? lutReady()
-          ? `${clippedInputs} 点进入 LUT 前被 DOMAIN 钳制 · ${displayCount}（当前强度） · 统一 ${getTarget(state.plot)!.name}`
+          ? `${clippedInputs} 点进入 LUT 前被 DOMAIN 钳制${limited ? ` · ${limited} 点在输出解码前限幅` : ''} · ${displayCount}（当前强度） · 统一 ${getTarget(state.plot)!.name}`
           : '等待指定 LUT 输入 / 输出色域与 Gamma'
         : '尚未加载 LUT'
-      : `教学近似 · 非 Chromogen 原生算法 · ${displayCount}（当前强度）`;
+      : `教学近似 · ${getTarget(state.lookSpace)!.name} 处理 · ${displayCount}（当前强度） · ${stageMixed.filter((p, i) => p !== targetCoordinates[i]).length} 点达到线性 ±65504 限幅`;
 }
 // Read the latest array references after a density, model or LUT change.
 function sampleSnapshot(): SampleSnapshot {
@@ -685,7 +759,10 @@ function sampleSnapshot(): SampleSnapshot {
     sourceColors,
     outputColors,
     targetCoordinates,
+    stageInputs,
+    stageMixed,
     lutInputs,
+    lutDecodeInputs,
     selectedPoint,
     visible,
     conversionLoss,
@@ -711,7 +788,16 @@ function pick(index: number) {
 function chooseTarget(id: string, figure: VolumeFigure | null = null) {
   activeFigure = figure;
   state.target = id;
-  if (isLook() && state.plot === 'native') state.plot = 'oklab';
+  if (isLook() && state.plot === 'native') {
+    // Reflectance overlays need a non-RGB plot. Keep the analysis visible
+    // when opening a stage from a boundary experiment.
+    const workingPlot =
+      state.target === 'stages' &&
+      state.lookSpace !== 'srgb' &&
+      !state.overlayOptimal &&
+      !state.overlayPointer;
+    state.plot = workingPlot ? state.lookSpace : 'oklab';
+  }
   plotSelect.value = state.plot;
   plotSelect.options[0].disabled = isLook();
   targetSelect.value = id;
@@ -719,10 +805,10 @@ function chooseTarget(id: string, figure: VolumeFigure | null = null) {
   strength.set(1);
   syncCompareSelect();
   renderFigures();
+  updateModel();
   renderInspector();
   renderDisplayControls();
   renderOverlayControls();
-  updateModel();
 }
 /** The comparison model only applies to native plots of standard targets. */
 function syncCompareSelect() {
@@ -732,7 +818,9 @@ function syncCompareSelect() {
 /** Resample the source gamut; positions are recomputed by updateModel(). */
 function resample() {
   const oldDensity = Math.round(Math.cbrt(samples.length));
-  if (oldDensity === state.density && sampledSource === state.source) return;
+  const key =
+    state.source === 'rec2100-pq' ? state.source + state.hdrPeak : state.source;
+  if (oldDensity === state.density && sampledSource === key) return;
   // Reproject lattice indices by normalized channel position when density changes.
   // Clamping a flat index would move a pinned primary to an unrelated colour.
   const remap = (index: number) =>
@@ -749,8 +837,8 @@ function resample() {
     selectedPoint = remap(selectedPoint);
     if (state.pinned !== null) state.pinned = remap(state.pinned - 1) + 1;
   }
-  sampledSource = state.source;
-  samples = createSourceSamples(state.density, state.source);
+  sampledSource = key;
+  samples = createSourceSamples(state.density, state.source, state.hdrPeak);
   sourceColors =
     state.source === srgb.id
       ? samples
@@ -761,7 +849,9 @@ function applyFigure(figure: VolumeFigure, push = false) {
   lastFigure = figure;
   inspector.scrollTop = 0;
   visualization.scrollTop = 0;
-  zoomMode = 'fixed';
+  zoomMode = ['dwg-aces', 'slog3-aces', 'jzazbz', 'zcam'].includes(figure.id)
+    ? 'fit-pending'
+    : 'fixed';
   stopRotation();
   Object.assign(state, {
     pinned: null,
@@ -771,7 +861,7 @@ function applyFigure(figure: VolumeFigure, push = false) {
     overlayOptimal: false,
     overlayPointer: false,
     plot: 'native',
-    source: 'srgb',
+    hdrPeak: 1000,
     pointSize: 1,
     ...figure.state,
     ...figure.view,
@@ -780,8 +870,7 @@ function applyFigure(figure: VolumeFigure, push = false) {
   const n = state.density;
   // Follow the example discussed in the figure. The Oklab reference starts at
   // red, with yellow and blue ready to compare from the same inspector.
-  if (figure.id === 'jzazbz' || figure.id === 'zcam')
-    selectedPoint = samples.length - 1;
+  if (figure.state.source === 'rec2100-pq') selectedPoint = samples.length - 1;
   else if (
     ['lms', 'ipt', 'ap1', 'sgamut3', 'hsl-bicone', 'hsv-hexcone'].includes(
       figure.id,
@@ -864,6 +953,16 @@ function interpolationControls() {
   });
   return el('label', { class: 'interpolation-control' }, 'LUT 插值方式', input);
 }
+const encodingPresets = [
+  ...cameraPresets,
+  filmEncodings['dwg-intermediate'],
+  filmEncodings.acescct,
+  { name: 'ACEScg · AP1 线性', gamut: 'acescg', gamma: 'linear' },
+  filmEncodings['aces2065-1'],
+  { name: 'Rec.709 · BT.1886', gamut: 'srgb-linear', gamma: 'bt1886' },
+  filmEncodings['rec2100-pq'],
+  filmEncodings['rec2100-hlg'],
+] as const;
 function encodingControls(key: 'lutInput' | 'lutOutput', label: string) {
   const encoding = state[key];
   function updateEncoding() {
@@ -873,20 +972,23 @@ function encodingControls(key: 'lutInput' | 'lutOutput', label: string) {
       updateModel();
       return;
     }
-    lookEndpoint = targetCoordinates.map((rgb) => decodeRgb(rgb, encoding));
+    lutDecodeInputs = targetCoordinates.map((rgb) =>
+      lutDecodeInput(rgb, encoding.gamma),
+    );
+    lookEndpoint = lutDecodeInputs.map((rgb) => decodeRgb(rgb, encoding));
     updateOutput('lutOutput');
   }
   const camera = el(
     'select',
-    { 'aria-label': `${label}摄影机预设` },
-    el('option', { value: '' }, '自定义 / 选择摄影机预设'),
-    ...cameraPresets.map((preset, index) =>
+    { 'aria-label': `${label}编码预设` },
+    el('option', { value: '' }, '自定义 / 选择编码预设'),
+    ...encodingPresets.map((preset, index) =>
       el('option', { value: index }, preset.name),
     ),
   );
   /** Show the preset that matches the current gamut and gamma, if any. */
   const syncPreset = () => {
-    const matched = cameraPresets.findIndex(
+    const matched = encodingPresets.findIndex(
       (preset) =>
         preset.gamut === encoding.gamut && preset.gamma === encoding.gamma,
     );
@@ -895,7 +997,7 @@ function encodingControls(key: 'lutInput' | 'lutOutput', label: string) {
   syncPreset();
   camera.addEventListener('change', () => {
     if (camera.value === '') return;
-    const preset = cameraPresets[Number(camera.value)];
+    const preset = encodingPresets[Number(camera.value)];
     encoding.gamut = preset.gamut;
     encoding.gamma = preset.gamma;
     renderInspector();
@@ -914,6 +1016,8 @@ function encodingControls(key: 'lutInput' | 'lutOutput', label: string) {
     el('option', { value: '' }, '选择 Gamma…'),
     ...transfers.map((item) => el('option', { value: item.id }, item.name)),
   );
+  // The reference HLG OOTF includes BT.2020 luminance weighting.
+  gamut.disabled = encoding.gamma === 'hlg';
   gamut.value = encoding.gamut;
   gamma.value = encoding.gamma;
   gamut.addEventListener('change', () => {
@@ -923,6 +1027,7 @@ function encodingControls(key: 'lutInput' | 'lutOutput', label: string) {
   });
   gamma.addEventListener('change', () => {
     encoding.gamma = gamma.value as LutEncoding['gamma'];
+    if (encoding.gamma === 'hlg') encoding.gamut = 'rec2020-linear';
     renderInspector();
     updateEncoding();
     inspector
@@ -987,6 +1092,8 @@ function renderInspector() {
     if (source.id === target.id) route = `${source.name} → 相同通道编码`;
     else if (source.id === 'rec709' && target.id === 'ycbcr709')
       route = 'BT.709 OETF R′G′B′ → BT.709 矩阵 → 浮点全范围 Y′、Cb、Cr';
+    else if (target.route.startsWith('源 → '))
+      route = source.name + target.route.slice(1);
     else if (source.id === 'srgb') route = target.route;
     else if (target.id === 'ycbcr-srgb')
       route = `${source.name} → ${target.route}`;
@@ -998,13 +1105,7 @@ function renderInspector() {
         { class: 'source-details conversion-details' },
         el('summary', {}, '转换细节 · XYZ 往返检查'),
         el('p', { class: 'english-title' }, `参考白：${target.white}`),
-        el(
-          'p',
-          { class: 'stage-description' },
-          state.source === 'srgb'
-            ? target.description
-            : `将 ${getTarget(state.source)!.name} 色域采样转换为 ${target.name} 的 ${target.channels.join('、')} 坐标。目标解码后的实际颜色统一转为 ${displayName} 显示；无法还原输入色的样本会标记。`,
-        ),
+        el('p', { class: 'stage-description' }, target.description),
         el(
           'div',
           { class: 'route-note' },
@@ -1016,7 +1117,7 @@ function renderInspector() {
         el(
           'p',
           { class: 'inspector-hint' },
-          `源 ${getTarget(state.source)!.name}，参考白 ${getTarget(state.source)!.white}。${state.source === 'acescc' ? '采样 ACEScc 中对应线性 0–1 的编码范围。' : '各通道在 0–1 范围重新等距采样。'} 保留目标坐标。编码限制可能造成往返损失，最终着色在 ${displayName} 中裁剪。`,
+          `源 ${getTarget(state.source)!.name}，参考白 ${getTarget(state.source)!.white}。${samplingNote()}。保留目标坐标。编码限制可能造成往返损失，最终着色在 ${displayName} 中裁剪。`,
         ),
       ),
     );
@@ -1116,7 +1217,7 @@ function renderInspector() {
       el(
         'p',
         { class: 'inspector-hint' },
-        '处理链：源 → 指定输入编码 → DOMAIN 钳制 → LUT → 指定输出解码 → 共同绘图空间。归一化全范围 RGB；不自动缩放视频合法范围，不推断文件的色彩空间。BT.1886 按各端白位归一化 Y=1。',
+        '处理链：源 → 指定输入编码 → DOMAIN 钳制 → LUT → 指定输出解码 → 共同绘图空间。归一化全范围 RGB；不自动缩放视频合法范围，不推断文件的色彩空间。BT.1886 的 Y=1 对应各端白位。PQ 与 HLG 的 Y=1 对应 203 cd/m²，HLG 使用 BT.2020 基色与 1000 cd/m² 显示条件。',
       ),
     );
     const diagnostics =
@@ -1199,9 +1300,26 @@ function renderInspector() {
         direction === -1 ? index === 0 : index === state.stages.length - 1;
       return control;
     };
+    const working = el(
+      'select',
+      { id: 'look-space', 'aria-label': 'Look 处理空间' },
+      ...lookSpaces.map((id) =>
+        el('option', { value: id }, getTarget(id)!.name),
+      ),
+    );
+    working.value = state.lookSpace;
+    working.addEventListener('change', () => {
+      state.lookSpace = lookSpaces[working.selectedIndex];
+      // The common plot is an independent measuring instrument. A change
+      // of processing coordinates should not move its reference axes.
+      clearFigure();
+      updateModel();
+      renderInspector();
+      inspector.querySelector<HTMLSelectElement>('#look-space')?.focus();
+    });
     content.append(
+      field('Look 处理空间', working),
       stages,
-      sampleInspector(),
       el('h3', {}, definition.name),
       el('p', { class: 'stage-description' }, definition.description),
       el(
@@ -1226,10 +1344,12 @@ function renderInspector() {
           { icon: 'reset', iconOnly: true, class: 'icon-button' },
         ),
       ),
+      sampleInspector(),
+      insight(modelHighlight),
       el(
         'p',
         { class: 'inspector-hint' },
-        '源采样先转换为编码 sRGB 后处理。教学近似变换，使用线性对立色坐标；不是 FilmLight Eab，也不是生产级胶片拟合。',
+        `输入转换为 ${getTarget(state.lookSpace)!.name} 后处理并混合强度。教学算子使用线性对立轴，不模拟商业调色器的专有算法。`,
       ),
       el(
         'details',
@@ -1239,7 +1359,7 @@ function renderInspector() {
         el(
           'p',
           { class: 'inspector-hint' },
-          '教学示意。各阶段在编码 sRGB 上按列表顺序计算，最后与输入混合。E 为三通道算术平均值。',
+          `阶段按列表顺序执行。E 为工作空间的三通道算术平均值。${state.lookSpace === 'srgb' ? '沿用扩展 sRGB 处理。' : '混合后按场景线性 ±65504 限幅，导出保留原始值。'}`,
         ),
       ),
     );
@@ -1328,19 +1448,32 @@ const reset = button(
   },
   { icon: 'reset', class: 'button subtle' },
 );
-const targetGroups = [...new Set(colorTargets.map((target) => target.group))];
+function colorOptions(models: ColorTarget[]) {
+  const order = [
+    '影视工作空间',
+    '摄影机 Log',
+    '摄影机线性',
+    '视频信号',
+    'HDR 显示编码',
+  ];
+  const groups = new Set([...order, ...models.map((m) => m.group)]);
+  return [...groups].flatMap((group) => {
+    const items = models.filter((m) => m.group === group);
+    return items.length
+      ? [
+          el(
+            'optgroup',
+            { label: group },
+            ...items.map((m) => el('option', { value: m.id }, m.name)),
+          ),
+        ]
+      : [];
+  });
+}
 const targetSelect = el(
   'select',
   { id: 'target', 'aria-label': '目标模型' },
-  ...targetGroups.map((group) =>
-    el(
-      'optgroup',
-      { label: group },
-      ...colorTargets
-        .filter((target) => target.group === group)
-        .map((target) => el('option', { value: target.id }, target.name)),
-    ),
-  ),
+  ...colorOptions(colorTargets),
   el(
     'optgroup',
     { label: '改变颜色响应' },
@@ -1353,9 +1486,7 @@ targetSelect.addEventListener('change', () => chooseTarget(targetSelect.value));
 const sourceSelect = el(
   'select',
   { id: 'source', 'aria-label': '源色彩空间' },
-  ...colorSources.map((source) =>
-    el('option', { value: source.id }, source.name),
-  ),
+  ...colorOptions(colorSources),
 );
 sourceSelect.value = state.source;
 sourceSelect.addEventListener('change', () => {
@@ -1383,7 +1514,7 @@ const plotSelect = el(
   'select',
   { id: 'plot', 'aria-label': '绘图空间' },
   el('option', { value: 'native' }, '原生坐标（分别绘图）'),
-  ...['oklab', 'xyz-d65', 'lab', 'srgb-linear'].map((id) =>
+  ...commonPlots.map((id) =>
     el('option', { value: id }, `统一 ${getTarget(id)!.name}`),
   ),
 );
@@ -1405,12 +1536,27 @@ const field = (label: string, control: HTMLSelectElement) =>
     el('span', {}, label),
     control,
   );
-const section = volumeSection(state, () => sourceColors[selectedPoint]);
+const peakSelect = el(
+  'select',
+  { id: 'hdr-peak', 'aria-label': 'PQ 采样峰值' },
+  ...[1000, 4000, 10000].map((v) => el('option', { value: v }, v + ' cd/m²')),
+);
+const peakControl = field('PQ 采样峰值', peakSelect);
+peakSelect.addEventListener('change', () => {
+  state.hdrPeak = Number(peakSelect.value) as typeof state.hdrPeak;
+  clearFigure();
+  resample();
+  if (['jzazbz', 'zcam', 'ictcp-pq'].includes(state.target))
+    zoomMode = 'fit-pending';
+  updateModel();
+  renderInspector();
+});
+const section = volumeSection(state, () => sourceXyz[selectedPoint]);
 section.mode.id = 'slice-mode';
 section.mode.addEventListener('change', () => {
   const value = section.mode.value;
   state.slice = value === 'lightness' || value === 'hue' ? value : 'off';
-  section.update(sourceColors, outputColors);
+  section.update(sourceXyz, outputXyz);
   if (!section.panel.hidden) section.panel.scrollIntoView({ block: 'nearest' });
 });
 
@@ -1545,6 +1691,7 @@ advanced.append(
       'div',
       { class: 'advanced-row' },
       field('源', sourceSelect),
+      peakControl,
       field('目标', targetSelect),
       field('对照', compareSelect),
       field('绘图', plotSelect),
@@ -1631,10 +1778,26 @@ function exportPlotData() {
   for (const panel of data) panel.visible = selection.mask;
   return { data, ...selection };
 }
-export function mountLab(figureId: string | null) {
+export function mountLab(
+  figureId: string | null,
+  defaults: Pick<LabState, 'lookSpace' | 'hdrPeak'> | null = null,
+) {
+  // The preset list is module-global and stays immutable across experiments.
+  const figures = defaults
+    ? volumeFigures.map((figure): VolumeFigure => {
+        const preset = { ...figure.state, ...defaults };
+        if (figure.id === 'look') {
+          preset.source = defaults.lookSpace;
+          preset.plot = defaults.lookSpace;
+        }
+        return { ...figure, state: preset };
+      })
+    : volumeFigures;
   const figureOf = (id: string | null) =>
-    volumeFigures.find((figure) => figure.id === id);
-  const initialFigure = restored ? null : (figureOf(figureId) ?? null);
+    figures.find((figure) => figure.id === id);
+  const initialFigure = restored
+    ? null
+    : (figureOf(figureId) ?? volumeFigures[0]);
   // A shared state has no figure; it opens in the stage of the perceptual spaces.
   stage = figureId ? (findFigure(figureId)?.stage ?? 'grade') : 'grade';
   nav = figureNav(
@@ -1666,9 +1829,9 @@ export function mountLab(figureId: string | null) {
     syncCompareSelect();
     renderFigures();
     renderOverlayControls();
+    updateModel();
     renderInspector();
     renderDisplayControls();
-    updateModel();
   }
   window.addEventListener('popstate', () => {
     const figure = figureOf(new URLSearchParams(location.search).get('fig'));
@@ -1690,7 +1853,8 @@ export function mountLab(figureId: string | null) {
     );
   }
   draw();
-  if (shared && !restored) notify('分享参数无效，已恢复默认目标 Oklab。');
+  if (shared && !restored)
+    notify('分享参数无效，已恢复 DWG / Intermediate → ACEScct。');
   reducedMotion.addEventListener('change', () => {
     if (reducedMotion.matches) stopRotation();
   });

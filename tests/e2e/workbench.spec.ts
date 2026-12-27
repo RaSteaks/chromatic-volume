@@ -239,7 +239,10 @@ test('Look edits refresh both filtered panels and keep pinned lattice indices', 
     panels.evaluateAll((items) =>
       items.map((item) => Number(item.getAttribute('data-points'))),
     );
-  // With red–green scaled by 1.5, 68 of the 169 R/G pairs clip on each blue layer.
+  // The same adjustment in DWG is measured after decoding back to the canvas.
+  await expect.poll(count).toEqual([1316, 1316]);
+  await page.locator('#look-space').selectOption('srgb');
+  // With red–green scaled by 1.5 in sRGB, 68 of the 169 R/G pairs clip on each blue layer.
   await expect.poll(count).toEqual([884, 884]);
   const left = await image(page, 0);
   const right = await image(page, 1);
@@ -541,7 +544,9 @@ test('mobile, reduced motion, parameter restore and malformed state recovery', a
   await page.screenshot({ path: 'artifacts/mobile.png', fullPage: true });
   await page.goto('/?state=broken');
   await expect(page.locator('.toast')).toContainText('分享参数无效');
-  await expect(page.getByText('目标：Oklab', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('目标：ACEScct · AP1', { exact: true }),
+  ).toBeVisible();
 });
 test('exports the actual comparison as a PNG', async ({ page }) => {
   await ready(page);
@@ -594,7 +599,10 @@ test('source selection resamples colors, coordinates, display and URL state', as
   ).toBeVisible();
   await openAdvanced(page);
   await page.getByRole('button', { name: '恢复默认', exact: true }).click();
-  await expect(page.getByLabel('源色彩空间')).toHaveValue('srgb');
+  await expect(page.getByLabel('源色彩空间')).toHaveValue('dwg-intermediate');
+  await expect(page.getByLabel('目标模型', { exact: true })).toHaveValue(
+    'acescct',
+  );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('源色彩空间').selectOption('prophoto');
   await page.getByLabel('目标模型', { exact: true }).selectOption('oklab');
@@ -792,14 +800,12 @@ test('scientific view exposes flat swatches, equal axes, interpolation and camer
   await page.getByLabel('采样点', { exact: true }).press('Tab');
   for (let i = 0; i < 11; i++) {
     await page
-      .getByLabel('LUT 输入摄影机预设', { exact: true })
+      .getByLabel('LUT 输入编码预设', { exact: true })
       .selectOption(String(i));
     await expect(page.locator('.empty-target')).toBeHidden();
     await expect(page.locator('#lut-input-values')).not.toContainText('NaN');
   }
-  await page
-    .getByLabel('LUT 输入摄影机预设', { exact: true })
-    .selectOption('1');
+  await page.getByLabel('LUT 输入编码预设', { exact: true }).selectOption('1');
   await expect(page.getByLabel('LUT 输入色域', { exact: true })).toHaveValue(
     'camera-arri4',
   );

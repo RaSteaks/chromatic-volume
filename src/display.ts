@@ -1,8 +1,8 @@
 import type { Vec3 } from './model';
 
-// The colour space of every canvas and swatch on the page. Colours travel
-// through the app as encoded sRGB that may exceed 0–1 ("extended sRGB"); they
-// are converted to the display space and clipped only here, at the last step.
+// The drawing adapter accepts extended sRGB for colour-managed canvases
+// and swatches. Camera codes, grading coordinates, ACES outputs and scopes
+// stay in their native spaces. Browser clipping happens only at this boundary.
 export type DisplayGamut = 'srgb' | 'p3';
 
 const KEY = 'display-gamut';

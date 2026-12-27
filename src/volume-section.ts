@@ -183,7 +183,11 @@ export function volumeSection(state: LabState, selection: () => Vec3) {
   const through = button(
     '取当前源色',
     () => {
-      const [l, a, b] = convertColor(selection(), getTarget('oklab')!);
+      const [l, a, b] = convertColor(
+        selection(),
+        getTarget('oklab')!,
+        'xyz-d65',
+      );
       if (state.slice === 'lightness') {
         if (l < -1e-7 || l > 1 + 1e-7) {
           status.textContent = '该样本在 L = 0–1 范围外。';

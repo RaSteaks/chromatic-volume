@@ -18,7 +18,7 @@ function showFailure() {
         src: '/cover.png',
         width: 1600,
         height: 1000,
-        alt: 'sRGB 与 Oklab 色体积对比',
+        alt: 'ACEScg 与 Rec.709 监看信号对比',
       }),
       el('h1', {}, preview ? '动态预览暂不可用' : '页面未能加载'),
       el('p', {}, '请检查网络或浏览器的 Canvas 支持，然后重试。'),
@@ -58,7 +58,13 @@ if (path === '/' || preview) {
         if (!timedOut) mountFigures(figure.stage, figure.id, defs);
       } else {
         const { mountLab } = await import('./main');
-        if (!timedOut) mountLab(figure?.id ?? null);
+        const pipeline = params.get('pipe');
+        if (figure && pipeline) {
+          // Links from the production workflow carry a validated profile.
+          // A shared 3D state always owns its settings, including old Looks.
+          const { volumeDefaults } = await import('./science/pipeline');
+          if (!timedOut) mountLab(figure.id, volumeDefaults(pipeline));
+        } else if (!timedOut) mountLab(figure?.id ?? null);
       }
     }
   } catch {

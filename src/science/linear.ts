@@ -41,6 +41,31 @@ export function xyzToXy([X, Y, Z]: Vec3): [number, number] {
   const sum = X + Y + Z;
   return sum === 0 ? [Number.NaN, Number.NaN] : [X / sum, Y / sum];
 }
+export function xyToUv([x, y]: [number, number]): [number, number] {
+  const d = -2 * x + 12 * y + 3;
+  return [(4 * x) / d, (6 * y) / d];
+}
+export function uvToXy([u, v]: [number, number]): [number, number] {
+  const d = 2 * u - 8 * v + 4;
+  return [(3 * u) / d, (2 * v) / d];
+}
+/** CIE 1976 u′v′. */
+export function uvPrimeToXy([u, v]: [number, number]): [number, number] {
+  const d = 6 * u - 16 * v + 12;
+  return [(9 * u) / d, (4 * v) / d];
+}
+/** CIE 1976 u′v′. */
+export function xyToUvPrime(xy: [number, number]): [number, number] {
+  const [u, v] = xyToUv(xy);
+  return [u, 1.5 * v];
+}
+/** CIE 1976 chromaticity distance. Unlike signed Duv, both points are
+ * specified by the caller and neither needs to lie on the Planckian locus. */
+export function chromaticityDistance(a: [number, number], b: [number, number]) {
+  const p = xyToUvPrime(a);
+  const q = xyToUvPrime(b);
+  return Math.hypot(p[0] - q[0], p[1] - q[1]);
+}
 /** RGB → XYZ matrix from primaries and white chromaticities (SMPTE RP 177). */
 export function primariesMatrix(
   primaries: [[number, number], [number, number], [number, number]],

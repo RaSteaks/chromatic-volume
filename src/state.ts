@@ -3,6 +3,8 @@ import type { DisplayGamut } from './display';
 import { colorSources, getTarget } from './targets';
 import {
   clamp,
+  commonPlots,
+  lookSpaces,
   defaultState,
   definitions,
   MIN_ZOOM,
@@ -12,7 +14,7 @@ import {
 } from './model';
 
 export function encodeState(state: LabState): string {
-  return JSON.stringify({ ...state, v: 2 });
+  return JSON.stringify({ ...state, v: 3 });
 }
 
 // Shared URLs are the only untrusted model boundary. Validate the complete shape once.
@@ -26,7 +28,7 @@ export function decodeState(serialized: string): LabState | null {
   }
   if (
     !isRecord(parsed) ||
-    (parsed.v !== 1 && parsed.v !== 2) ||
+    (parsed.v !== 1 && parsed.v !== 2 && parsed.v !== 3) ||
     !Array.isArray(parsed.stages) ||
     parsed.stages.length !== definitions.length
   )
@@ -55,6 +57,21 @@ export function decodeState(serialized: string): LabState | null {
   }
   const state = defaultState();
   state.stages = stages;
+  if (parsed.v === 3) {
+    const space = lookSpaces.find((id) => id === parsed.lookSpace);
+    if (
+      !space ||
+      (parsed.hdrPeak !== 1000 &&
+        parsed.hdrPeak !== 4000 &&
+        parsed.hdrPeak !== 10000)
+    )
+      return null;
+    state.lookSpace = space;
+    state.hdrPeak = parsed.hdrPeak;
+  } else {
+    // Legacy looks ran in extended sRGB even when the source was wide gamut.
+    state.lookSpace = 'srgb';
+  }
   if (parsed.lutHash !== undefined && parsed.lutHash !== '') {
     if (
       typeof parsed.lutHash !== 'string' ||
@@ -89,9 +106,7 @@ export function decodeState(serialized: string): LabState | null {
   if (parsed.plot !== undefined) {
     if (
       typeof parsed.plot !== 'string' ||
-      !['native', 'oklab', 'xyz-d65', 'lab', 'srgb-linear'].includes(
-        parsed.plot,
-      )
+      (parsed.plot !== 'native' && !commonPlots.includes(parsed.plot))
     )
       return null;
     state.plot = parsed.plot;
@@ -103,6 +118,7 @@ export function decodeState(serialized: string): LabState | null {
       !isRecord(value) ||
       typeof value.gamut !== 'string' ||
       (value.gamut !== '' && !gamuts.some((g) => g.id === value.gamut)) ||
+      (value.gamma === 'hlg' && value.gamut !== 'rec2020-linear') ||
       (value.gamma !== '' && !transfers.some((g) => g.id === value.gamma)) ||
       typeof value.black !== 'number' ||
       typeof value.white !== 'number' ||
@@ -123,7 +139,8 @@ export function decodeState(serialized: string): LabState | null {
     };
   }
 
-  // Existing v1 links without a source were authored with sRGB.
+  // Only legacy shares may omit the original sRGB source.
+  if (parsed.v === 3 && typeof parsed.source !== 'string') return null;
   if (
     parsed.source !== undefined &&
     !colorSources.some((source) => source.id === parsed.source)
@@ -146,7 +163,7 @@ export function decodeState(serialized: string): LabState | null {
   // very extended colour coordinates. A zero scale cannot project a figure.
   if (state.zoom === 0) state.zoom = MIN_ZOOM;
   // Published v1 states used the BT.709 matrix on sRGB code values in either
-  // native panel. Keep that definition on replay and on subsequent v2 shares.
+  // native panel. Keep that definition on replay and on subsequent shares.
   const sharedModel = (id: unknown) =>
     parsed.v === 1 && id === 'ycbcr709' ? 'ycbcr-srgb' : id;
   const target = sharedModel(parsed.target);
@@ -191,7 +208,7 @@ export function decodeState(serialized: string): LabState | null {
     state[key] = clamp(value, 0, key === 'sliceL' ? 1 : 360);
   }
   if (['lut', 'stages'].includes(state.target) && state.plot === 'native')
-    state.plot = 'oklab';
+    state.plot = parsed.v === 3 ? 'dwg-intermediate' : 'oklab';
   for (const key of ['preserve', 'vectors', 'axes'] as const) {
     if (typeof parsed[key] !== 'boolean') return null;
     state[key] = parsed[key];

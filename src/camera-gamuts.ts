@@ -1,6 +1,7 @@
 import Color from 'colorjs.io';
 import { RGBColorSpace } from 'colorjs.io/fn';
 import type { Vec3 } from './model';
+import { D65_XY, invert, primariesMatrix } from './science/linear';
 // Published camera matrices catalogued in Colour Science 0.4.4.
 // Inverses are calculated from the forward matrix to avoid vendor rounding drift.
 // References and normalized-code conventions are documented in docs/COLOR-SCIENCE.md.
@@ -173,3 +174,63 @@ for (const gamut of definitions)
     }),
   );
 export const cameraGamuts = definitions.map(({ id, name }) => ({ id, name }));
+
+// Register working gamuts here too, so LUT-only callers can resolve them
+// without importing the visualisation targets and their appearance models.
+// Blackmagic Design, DaVinci Wide Gamut and DaVinci Intermediate.
+export const DWG_TO_XYZ = primariesMatrix(
+  [
+    [0.8, 0.313],
+    [0.1682, 0.9877],
+    [0.079, -0.1155],
+  ],
+  D65_XY,
+);
+// SMPTE ST 2065-1 AP0. The negative blue y is intentional. AP0 and AP1
+// share the Academy white (x = .32168, y = .33767) before adaptation.
+const AP0_TO_XYZ = primariesMatrix(
+  [
+    [0.7347, 0.2653],
+    [0, 1],
+    [0.0001, -0.077],
+  ],
+  [0.32168, 0.33767],
+);
+const workingSpaces = [
+  {
+    id: 'dwg-linear',
+    name: 'DaVinci Wide Gamut · D65',
+    white: 'D65',
+    toXYZ: DWG_TO_XYZ,
+  },
+  {
+    id: 'aces2065-1',
+    name: 'ACES2065-1 · AP0 · D60',
+    white: Color.Space.get('acescg').white,
+    toXYZ: AP0_TO_XYZ,
+  },
+];
+for (const { id, name, white, toXYZ } of workingSpaces)
+  Color.Space.register(
+    new RGBColorSpace({
+      id,
+      name,
+      white,
+      referred: 'scene',
+      // The scene-linear AP0 interchange representation can carry both
+      // negative components and highlights outside the sampled unit cube.
+      coords:
+        id === 'aces2065-1'
+          ? {
+              r: { refRange: [0, 1] },
+              g: { refRange: [0, 1] },
+              b: { refRange: [0, 1] },
+            }
+          : undefined,
+      M: { toXYZ, fromXYZ: invert(toXYZ) },
+    }),
+  );
+export const workingGamuts = workingSpaces.map(({ id, name }) => ({
+  id,
+  name,
+}));

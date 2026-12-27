@@ -10,6 +10,7 @@ import {
   figureTitle,
   findFigure,
   pushFigureHistory,
+  requestedFigure,
   stageOf,
   type PlotModule,
   type StageId,
@@ -101,6 +102,7 @@ export interface FigureDef {
 export type FigureGroup = { figures: FigureDef[] };
 
 const loaders: Record<PlotModule, () => Promise<{ groups: FigureGroup[] }>> = {
+  pipeline: () => import('./pipeline'),
   transform: () => import('./transform'),
   chromaticity: () => import('./chromaticity'),
   spectrum: () => import('./spectrum'),
@@ -428,9 +430,8 @@ export function mountFigures(
   render();
   window.addEventListener('popstate', () => {
     cancelSelection();
-    const figure = figures.get(
-      new URLSearchParams(location.search).get('fig') ?? '',
-    );
+    const entry = requestedFigure(new URLSearchParams(location.search));
+    const figure = entry.stage === stage ? figures.get(entry.id) : undefined;
     // A figure of another page (or of the workbench) needs a full load.
     if (!figure) location.reload();
     else if (figure !== current) {

@@ -27,7 +27,7 @@ test('the instrument can enlarge a chart and explain its actual canvas gamut wit
 test('a pinned blackbody keeps its own spectrum and chromaticity across scrubs and resets', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/?fig=blackbody');
   const spectrum = page.locator('.figure-host canvas');
   const legend = page.locator('.spectrum-legend');
   const distance = page.locator('.chroma-distance code');
@@ -158,7 +158,7 @@ test('direct xy entry is validated and preserved when changing plane or view on 
   await y.fill('0.3300');
   await y.press('Enter');
   await expect(results).toContainText('x 0.6400 y 0.3300');
-  await expect(results).toContainText('接近 sRGB / Rec.709 色域边界');
+  await expect(results).toContainText('接近 BT.709 色域边界');
   await page.getByRole('button', { name: '白点附近' }).click();
   await expect(results).toContainText('取样点在当前视野外');
   await expect(
@@ -297,7 +297,14 @@ test('spectral CSVs preserve original wavelengths, pinned references and interpo
     Number(current.residual_Z).toFixed(4),
   );
   await page.locator('.figure-link[data-figure="bayer"]').click();
-  await expect(page.getByRole('button', { name: '导出 CSV' })).toHaveCount(0);
+  const bayer = await figureRows(page);
+  expect(bayer).toHaveLength(504);
+  for (const channel of ['R', 'G', 'B'])
+    expect(bayer.filter((r) => r.cfa_channel === channel)).toHaveLength(
+      channel === 'G' ? 252 : 126,
+    );
+  expect(Number(bayer[0].psnr_linear_db)).toBeCloseTo(12.650859522977353, 10);
+  expect(Number(bayer[0].mse_linear_rgb)).toBeCloseTo(0.054314282611103167, 12);
 });
 
 test('gamut and curve CSVs export the current comparison and respect nominal code limits', async ({
@@ -306,16 +313,22 @@ test('gamut and curve CSVs export the current comparison and respect nominal cod
   await page.goto('/?fig=cie1931');
   await page.locator('#gamut-cycle').fill('2');
   const gamuts = await figureRows(page);
-  expect(gamuts).toHaveLength(9);
+  expect(gamuts).toHaveLength(17);
+  const ap0 = gamuts.find((r) => r.gamut_id === 'aces2065-1')!;
+  expect(Number(ap0.green_x)).toBeCloseTo(0, 12);
+  expect(Number(ap0.green_y)).toBeCloseTo(1, 12);
+  expect(Number(ap0.green_v_prime)).toBeCloseTo(0.6, 12);
   const active = gamuts.find((row) => row.selected === 'true')!;
-  expect(active.reference).toBe('Display P3');
+  expect(active.reference).toBe('P3-D65');
   expect(Number(active.xy_coverage)).toBeCloseTo(0.8776139605, 9);
   expect(Number(active.uv_prime_area_ratio)).toBeCloseTo(0.9291423848, 9);
   await page.goto('/?fig=transfer');
   await page.getByRole('button', { name: 'Legal range' }).click();
+  await expect(page.locator('#curve-srgb')).not.toBeChecked();
+  await page.locator('#curve-srgb').check();
   await page.locator('#curve-srgb').uncheck();
   const curves = await figureRows(page);
-  expect(curves).toHaveLength(7 * 401);
+  expect(curves).toHaveLength(8 * 401);
   expect(curves.some((row) => row.curve === 'sRGB')).toBe(false);
   const pq = curves.find(
     (row) => row.curve === 'PQ' && row.selected === 'true',
@@ -485,7 +498,12 @@ test('the curve trace, slider and selected CSV row stay aligned across the clipp
   const left = (await figureRows(page)).find(
     (r) => r.selected === 'true' && r.curve === '直接裁剪',
   )!;
-  expect(Number(left.slope_per_ev)).toBeGreaterThan(0.3);
+  // At 2.45 EV the +/- 0.01 sample pair is below the clipping knee.
+  // The analytic derivative of BT.1886 inverse is signal × ln(2) / 2.4.
+  expect(Number(left.slope_per_ev)).toBeCloseTo(
+    (Number(left.signal) * Math.LN2) / 2.4,
+    6,
+  );
   await expect(clip.locator('code')).toHaveText(
     Number(left.slope_per_ev).toFixed(4) + ' 信号/档',
   );
@@ -645,8 +663,13 @@ test('tone strips encode the same exposure as the cursor and 10-bit export at mi
     rows.forEach((row, i) => {
       // The physical column centre can differ from the cursor by half a
       // pixel. Even at the steepest point this amounts to at most one code.
+      expect(row.display_encoding).toBe('BT.1886');
+      const light = Number(row.display_y_cd_m2) / 100;
+      expect(Number(row.signal) ** 2.4).toBeCloseTo(light, 12);
+      const preview =
+        light <= 0.0031308 ? 12.92 * light : 1.055 * light ** (1 / 2.4) - 0.055;
       expect(
-        Math.abs(levels[i] - Math.round(Number(row.signal) * 255)),
+        Math.abs(levels[i] - Math.round(preview * 255)),
         row.curve + ' ' + ev,
       ).toBeLessThanOrEqual(1);
     });
@@ -770,7 +793,7 @@ test('curve windows retain the source grid and report A/B code differences only 
   });
   await page.getByLabel('曲线组', { exact: true }).selectOption('log');
   await expect(page.getByLabel('突出曲线', { exact: true })).toHaveValue('');
-  await expect(canvas).toHaveAttribute('data-curves', '3');
+  await expect(canvas).toHaveAttribute('data-curves', '4');
   await page.getByRole('button', { name: '取消游标 A' }).click();
   await expect(page.locator('.reading-strip')).not.toContainText('游标 A');
 });

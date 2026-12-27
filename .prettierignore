@@ -7,4 +7,8 @@ package-lock.json
 src/data/*.json
 tests/reference/figures.json
 tests/reference/aces2.json
+tests/reference/monitor.json
+tests/reference/pipeline.json
+tests/reference/film-spaces.json
+tests/reference/scopes.json
 scripts/data/rawtoaces-data/*.json

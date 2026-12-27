@@ -1,10 +1,12 @@
 import Color from 'colorjs.io';
+import { encodeTransfer } from '../color-management';
 import agxReference from '../data/agx-reference.json' with { type: 'json' };
 import { el } from '../dom';
 import { platePainters } from '../plate-source';
 import { defaultState, type Vec3 } from '../model';
 import { gamutCompress } from '../science/gamut-compress';
-import { aces2Srgb } from '../science/aces2';
+import { aces2, aces2Primaries, aces2SrgbCode } from '../science/aces2';
+import { D65_XY, multiply, primariesMatrix } from '../science/linear';
 import { agx } from '../science/tonemap';
 import '../camera-gamuts';
 import { VolumeView, type VolumeData } from '../volume';
@@ -36,12 +38,14 @@ for (let a = 0; a < N; a++)
   }
 
 const clip = (v: number) => Math.min(Math.max(v, 0), 1);
-const oetf = (v: number) =>
-  Math.sign(v) *
-  (Math.abs(v) <= 0.0031308
-    ? 12.92 * Math.abs(v)
-    : 1.055 * Math.abs(v) ** (1 / 2.4) - 0.055);
-const encode = (rgb: Vec3) => rgb.map(oetf) as Vec3;
+const encode = (rgb: Vec3) => rgb.map((v) => encodeTransfer(v, 'srgb')) as Vec3;
+const encodings = [
+  { id: 'bt1886', name: 'BT.1886' },
+  { id: 'srgb', name: 'sRGB-Piecewise' },
+] as const;
+type AcesEncoding = (typeof encodings)[number]['id'];
+const encodingLabel = (mode: AcesEncoding) =>
+  mode === 'bt1886' ? encodings[0].name : encodings[1].name;
 
 interface Swatch {
   label: string;
@@ -50,6 +54,7 @@ interface Swatch {
 }
 interface LatticeSpec {
   keyframes: LatticeKeyframe[];
+  acesEncoding?: AcesEncoding;
   zoom?: number;
   /** Preset colours that can be followed through the transform. */
   swatches: Swatch[];
@@ -61,8 +66,16 @@ const fixed = (position: Vec3) => position.map((v) => formatReadout(v, 3));
 const reducedMotion = () =>
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-function latticeFigure(spec: LatticeSpec) {
-  return ({ host, controls, readout, measure }: FigureContext) => {
+function latticeFigure(initial: LatticeSpec) {
+  return ({
+    host,
+    controls,
+    readout,
+    measure,
+    provideCsv,
+    describePlate,
+  }: FigureContext) => {
+    let spec = initial;
     const camera = Object.assign(defaultState(), {
       zoom: spec.zoom ?? 0.95,
       yaw: Math.PI / 4,
@@ -76,9 +89,10 @@ function latticeFigure(spec: LatticeSpec) {
     });
     host.append(canvas);
     const last = spec.keyframes.length - 1;
-    const interpolate = createLattice(spec.keyframes, nodes);
+    let interpolate = createLattice(spec.keyframes, nodes);
     // Open on the completed transform; intermediate frames are only a transition.
     let t = last;
+    let destination = last;
     let tracked: Swatch = spec.swatches[0];
     let follow = createLattice(spec.keyframes, [tracked.u]);
     let data: VolumeData;
@@ -101,17 +115,19 @@ function latticeFigure(spec: LatticeSpec) {
     // Endpoints and the transition between each adjacent pair have different
     // captions. Let their actual wrapped text size the slot at every viewport.
     const phases = spec.keyframes.flatMap((_, i) => (i ? [i - 0.5, i] : [0]));
-    const status = el(
-      'p',
-      { class: 'figure-stage-label lattice-status' },
-      liveCaption,
-      ...phases.map((phase) =>
-        el('span', {
-          'aria-hidden': 'true',
-          'data-caption': caption(phase, interpolate(phase)),
-        }),
-      ),
-    );
+    const status = el('p', { class: 'figure-stage-label lattice-status' });
+    function sizeCaption() {
+      status.replaceChildren(
+        liveCaption,
+        ...phases.map((phase) =>
+          el('span', {
+            'aria-hidden': 'true',
+            'data-caption': caption(phase, interpolate(phase)),
+          }),
+        ),
+      );
+    }
+    sizeCaption();
     const trackInfo = el('div', { class: 'readout-list' });
     const centre = (p: Vec3) => p.map((v) => v - 0.5) as Vec3;
     // Camera changes only reproject the current lattice. Rebuild node and
@@ -173,11 +189,14 @@ function latticeFigure(spec: LatticeSpec) {
       const stage = spec.keyframes[t];
       if (stage) {
         const values = (stage.format ?? fixed)(stage.position(tracked.u));
+        const output = t === last && spec.acesEncoding;
+        const label = output ? encodingLabel(output) : stage.short;
+        const channels = output ? stage.axes : ['R', 'G', 'B'];
         measure(
           ['跟踪', tracked.label, css(hereColor)],
-          [stage.short + ' · R', values[0]],
-          [stage.short + ' · G', values[1]],
-          [stage.short + ' · B', values[2]],
+          [label + ' · ' + channels[0], values[0]],
+          [label + ' · ' + channels[1], values[1]],
+          [label + ' · ' + channels[2], values[2]],
         );
       } else
         measure(['跟踪', tracked.label, css(hereColor)], ['状态', '过渡示意']);
@@ -193,6 +212,7 @@ function latticeFigure(spec: LatticeSpec) {
     // States: a click moves to a keyframe; the motion in between is only a transition.
     let frame = 0;
     function goTo(target: number) {
+      destination = target;
       cancelAnimationFrame(frame);
       const from = t;
       if (reducedMotion() || from === target) {
@@ -287,7 +307,47 @@ function latticeFigure(spec: LatticeSpec) {
           ],
         ),
       );
+      if (spec.acesEncoding) {
+        const y = acesPoint(next.u).nits;
+        trackInfo.append(
+          el(
+            'span',
+            {},
+            `显示 Y ${formatReadout(y, 4)} cd/m² · ${encodingLabel(spec.acesEncoding)} 全范围`,
+          ),
+        );
+      }
       draw();
+    }
+
+    if (initial.acesEncoding) {
+      let encoding = initial.acesEncoding;
+      const output = segmented('显示编码', encodings, encoding, (id) => {
+        if (id === encoding) return;
+        encoding = id;
+        spec =
+          id === 'bt1886' ? transformLattices.aces : transformLattices.acesSrgb;
+        // Keep camera orientation, selected node and current animation phase.
+        // The colour chips use the same physical display light in either mode.
+        interpolate = createLattice(spec.keyframes, nodes);
+        sizeCaption();
+        track(tracked);
+      });
+      controls.append(step('显示编码', output));
+      provideCsv(
+        '导出 9³ 场景格点与跟踪色的曝光、线性显示光、亮度和所选编码信号',
+        () => acesLatticeRows(encoding, tracked, t === 0 ? 'input' : 'output'),
+        () => {
+          // Intermediate animation coordinates are not measured colour data.
+          if (t === destination) return;
+          cancelAnimationFrame(frame);
+          t = destination;
+          draw();
+        },
+      );
+      describePlate(() => ({
+        notes: `当前${spec.keyframes[t].short} · ${encodingLabel(encoding)} 全范围 · ${tracked.label} 显示 Y ${formatReadout(acesPoint(tracked.u).nits, 4)} cd/m²。`,
+      }));
     }
 
     controls.append(
@@ -328,8 +388,8 @@ const evDigits = new Intl.NumberFormat('en', {
   minimumFractionDigits: 1,
   maximumFractionDigits: 3,
 });
-const sceneLinear = (u: Vec3) =>
-  u.map((v) => 0.18 * 2 ** (-EV + 2 * EV * v)) as Vec3;
+const exposure = (u: number) => -EV + 2 * EV * u;
+const sceneLinear = (u: Vec3) => u.map((v) => 0.18 * 2 ** exposure(v)) as Vec3;
 const toneSwatches = [
   { label: '中灰 0.18', u: [0.5, 0.5, 0.5] as Vec3 },
   { label: '+3 EV 灰', u: [0.5 + 3 / 13, 0.5 + 3 / 13, 0.5 + 3 / 13] as Vec3 },
@@ -339,10 +399,10 @@ const toneSwatches = [
 ];
 function toneFigure(
   name: string,
-  display: (linear: Vec3) => Vec3,
-  swatches: Swatch[] = toneSwatches,
+  output: (u: Vec3) => Vec3,
+  swatches: Swatch[],
+  preview = output,
 ): LatticeSpec {
-  const output = (u: Vec3) => display(sceneLinear(u));
   return {
     keyframes: [
       {
@@ -350,7 +410,7 @@ function toneFigure(
         short: '输入',
         format: (u) =>
           u.map((v) => {
-            const ev = -EV + 2 * EV * v;
+            const ev = exposure(v);
             return `${ev >= 0 ? '+' : '−'}${evDigits.format(Math.abs(ev))} EV`;
           }),
         axes: ['R EV', 'G EV', 'B EV'],
@@ -358,16 +418,98 @@ function toneFigure(
         color: (u) => encode(sceneLinear(u).map(clip) as Vec3),
       },
       {
-        name: `输出：${name} 后的显示 R′G′B′`,
+        name: `输出：${name} · R′G′B′`,
         short: '输出',
         axes: ['R′', 'G′', 'B′'],
         position: output,
-        color: output,
+        color: preview,
       },
     ],
     swatches,
   };
 }
+
+const rec709ToXyz = primariesMatrix(aces2Primaries['BT.709'], D65_XY);
+// The ACES rendering is identical for both encodings. Keep the display light,
+// native signal and browser colour separate at every node, including exports.
+function sampleAces(u: Vec3) {
+  const scene = sceneLinear(u);
+  const linear = aces2(scene);
+  return {
+    scene,
+    linear,
+    nits: 100 * multiply(rec709ToXyz, linear)[1],
+    bt1886: linear.map((v) => encodeTransfer(v, 'bt1886', 0, 100)) as Vec3,
+    srgb: linear.map(aces2SrgbCode) as Vec3,
+    preview: encode(linear),
+  };
+}
+// Positions are immutable. Each appears in the lattice, tracking table and
+// both encoding views, so the expensive JMh transform need only run once.
+const acesSamples = new WeakMap<Vec3, ReturnType<typeof sampleAces>>();
+function acesPoint(u: Vec3) {
+  const cached = acesSamples.get(u);
+  if (cached) return cached;
+  const sample = sampleAces(u);
+  acesSamples.set(u, sample);
+  return sample;
+}
+
+function acesFigure(encoding: AcesEncoding): LatticeSpec {
+  const spec = toneFigure(
+    `ACES 2.0 · ${encodingLabel(encoding)}`,
+    (u) => acesPoint(u)[encoding],
+    toneSwatches,
+    (u) => acesPoint(u).preview,
+  );
+  spec.keyframes[1].format = (values) => values.map((v) => formatReadout(v, 5));
+  return { ...spec, acesEncoding: encoding };
+}
+
+/** Emit each of the 729 grid points once, plus the tracked sample if off-grid. */
+export function acesLatticeRows(
+  encoding: AcesEncoding,
+  tracked: Swatch,
+  stage: 'input' | 'output',
+) {
+  const selected = nodes.findIndex((u) =>
+    u.every((value, i) => value === tracked.u[i]),
+  );
+  const samples = selected < 0 ? [...nodes, tracked.u] : nodes;
+  const trackedIndex = selected < 0 ? nodes.length : selected;
+  return samples.map((u, i) => {
+    const point = acesPoint(u);
+    const signal = point[encoding];
+    const isTracked = i === trackedIndex;
+    return {
+      node_index: i < nodes.length ? i : null,
+      stage,
+      selected: isTracked,
+      tracked_label: isTracked ? tracked.label : '',
+      input_space: 'Linear Rec.709 D65',
+      ev_r: exposure(u[0]),
+      ev_g: exposure(u[1]),
+      ev_b: exposure(u[2]),
+      scene_r: point.scene[0],
+      scene_g: point.scene[1],
+      scene_b: point.scene[2],
+      output_transform: 'ACES 2.0',
+      output_space: 'BT.709 D65',
+      black_cd_m2: 0,
+      white_cd_m2: 100,
+      display_linear_r: point.linear[0],
+      display_linear_g: point.linear[1],
+      display_linear_b: point.linear[2],
+      display_y_cd_m2: point.nits,
+      encoding: encodingLabel(encoding),
+      signal_range: 'full',
+      signal_r: signal[0],
+      signal_g: signal[1],
+      signal_b: signal[2],
+    };
+  });
+}
+
 const primaries = [
   { label: '红', u: [1, 0, 0] as Vec3 },
   { label: '黄', u: [1, 1, 0] as Vec3 },
@@ -420,8 +562,9 @@ const rgcSpec: LatticeSpec = {
 };
 
 export const transformLattices = {
-  aces: toneFigure('ACES 2.0', aces2Srgb),
-  agx: toneFigure('Minimal AgX', (linear) => encode(agx(linear)), [
+  aces: acesFigure('bt1886'),
+  acesSrgb: acesFigure('srgb'),
+  agx: toneFigure('Minimal AgX · sRGB', (u) => encode(agx(sceneLinear(u))), [
     { ...toneSwatches[0], blenderSrgb: agxReference.grey as Vec3 },
     ...toneSwatches.slice(1),
     {
@@ -437,24 +580,28 @@ const figures: FigureDef[] = [
   {
     id: 'aces',
     conditions:
-      '每通道 0.18·2^[−6.5, +6.5] · JMh 色调映射 + 色度压缩 + 色域压缩 · Rec.709 D65 100 cd/m² · 输出 sRGB 编码',
+      '线性 Rec.709 · 18% 灰 ±6.5 EV · ACES 2.0 JMh · BT.709 D65 · 0–100 cd/m² · 默认 BT.1886',
     reading:
-      '每个点是一个场景颜色，9×9×9 个，在每通道 ±6.5 EV 内均匀取样。输出状态把每个点画在它经 ACES 2.0 输出变换后的显示 R′G′B′ 坐标上，点色即输出颜色；虚线框是坐标 0–1 的范围。白色连线标出被跟踪颜色从输入到输出的位移。',
+      '9³ 个场景样本沿每个通道按曝光档均匀取样。输出坐标为所选显示编码的全范围 R′G′B′，虚线框对应 0–1。切换编码会移动节点，显示亮度 Y 和预览色保持一致。白线连接跟踪色的输入和输出。',
     grade: 'reference',
     highlight:
       '跟踪「高亮蓝」可见颜色向白收拢，按 Oklab 衡量仍略偏紫。分析霓虹或车灯时，可比较输入与输出的通道比例。ACES 2.0 的色调曲线只改 J，色度压缩随亮度收拢 M，色域压缩沿等 h 线进行。JMh 色相基本不变，残余偏差来自最终的 0–1 裁剪。两种模型的等色相线不同。中性灰到场景值 128（中灰以上约 9.5 档）才达 100 cd/m²，本晶格内没有节点到达显示白。',
     provenance: {
       method: '独立数值对照',
       verification:
-        '以 OpenColorIO 2.6.0 的 CPU 输出逐点比较。原有 2,864 个样本的最大 sRGB 通道绝对误差约 6.57 × 10⁻⁶。另测 3 个高饱和及负通道样本，最大误差约 1.94 × 10⁻⁵。容差均为 2 × 10⁻⁵。',
+        '与 OpenColorIO 2.6.0 的 CPU 输出比较，9³ 个格点的 BT.1886 最大通道绝对误差约 7.82 × 10⁻⁶。sRGB-Piecewise 另测 2,867 个样本，最大误差约 1.94 × 10⁻⁵。',
       data: 'ACES 2.0 参考 CTL。色域尖点的 J、M 和上包络逆指数来自 OpenColorIO 2.6.0 的 Rec.709 D65、100 cd/m² 预设。',
       domain:
-        '线性 Rec.709 场景值经 Bradford 适配转为 ACES2065-1。输出 Rec.709 D65 线性显示值（1 = 100 cd/m²），裁剪到 0–1 后用 ACES sRGB-Piecewise 曲线编码。',
+        '线性 Rec.709 场景值经 Bradford 适配转为 ACES2065-1。JMh 渲染后，BT.709 D65 线性显示光以 100 cd/m² 归一化。默认采用零黑位 BT.1886 反 EOTF，另提供 ACES sRGB-Piecewise 对照。画布按同一显示光生成预览。',
       approximation:
-        '逐点运算使用双精度。360 组色域边界参数按相邻色相的实际角度间隔插值。仅覆盖该预设的前向变换。',
+        '360 组色域边界参数按实际色相间距插值。过渡动画仅表示坐标变化，导出保留两个端点。',
       reference:
         'AMPAS / ASWF, ACES 2.0 Output Transform；Hellwig 2022 CAM（ACES 简化版）',
       links: [
+        {
+          label: 'ITU-R BT.1886 · 参考显示器 EOTF',
+          href: 'https://www.itu.int/rec/R-REC-BT.1886/en',
+        },
         {
           label: 'OpenColorIO 2.6 · 色域压缩实现',
           href: 'https://github.com/AcademySoftwareFoundation/OpenColorIO/blob/v2.6.0/src/OpenColorIO/ops/fixedfunction/ACES2/Transform.cpp#L1082',

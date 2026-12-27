@@ -55,7 +55,7 @@ test('mobile, stage and reference links carry only the explicit gamut', async ({
   await picker.selectOption('pointer');
   await expect(page).toHaveURL('/?fig=pointer&display=srgb');
   await page.getByRole('link', { name: '调色', exact: true }).click();
-  await expect(page).toHaveURL('/?fig=cie1931&display=srgb');
+  await expect(page).toHaveURL('/?fig=workspace&display=srgb');
   // A local sRGB preference must not become a URL override.
   await page.goto('/?fig=cie1931');
   await picker.selectOption('hue-lines');
@@ -148,7 +148,8 @@ for (const capability of ['native', 'srgb-only'] as const) {
     await page.locator('#param-ab').fill('0.5');
     const values = page.locator('#stage-values');
     const before = await values.innerText();
-    expect(before).toContain('1.2614');
+    await expect(page.locator('#look-space')).toHaveValue('dwg-intermediate');
+    expect(before).toBe('0.4724 / 0.2285 / 0.2225 → 0.5094 / 0.1916 / 0.2225');
     const look = new URL(await exportPng(page));
     expect(look.searchParams.get('display')).toBe('p3');
     await page.goto(look.href);
@@ -241,8 +242,8 @@ test('8-bit and 10-bit band readouts match backing pixels at fractional device s
       await page.goto('/?fig=bit-depth&display=srgb');
       const canvas = page.locator('.figure-host canvas');
       for (const [mode, levels] of [
-        ['放大对比', [27, 103]],
-        ['原样显示', [27, 27]],
+        ['放大对比', [27, 101]],
+        ['原样显示', [27, 28]],
       ] as const) {
         await page.getByRole('button', { name: mode, exact: true }).click();
         await expect(page.locator('.figure-readout')).toContainText(

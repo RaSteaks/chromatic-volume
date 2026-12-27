@@ -1,26 +1,23 @@
-import Color from 'colorjs.io';
+import Color, { type CoordMeta, type Coords } from 'colorjs.io';
 import './color-management';
-import { RGBColorSpace } from 'colorjs.io/fn';
 import type { Vec3 } from './model';
-import {
-  D65_XY,
-  invert,
-  multiply,
-  primariesMatrix,
-  type Mat3,
-} from './science/linear';
+import { invert, multiply, type Mat3 } from './science/linear';
+import { HDR_REFERENCE_WHITE_NITS } from './science/transfer';
+import { ictcpToRec2020, rec2020ToICtCp } from './science/ictcp';
+import { cam16UcsToXyz, xyzToCam16Ucs } from './science/cam16';
+import { rgbToYCbCr, ycbcrToRgb } from './science/ycbcr';
 import { xyzToZcam, zcamToXyz } from './science/zcam';
+export { DWG_TO_XYZ } from './camera-gamuts';
 
 // Additional named spaces for the colour-volume figures. Each one is registered
 // with Color.js so the existing conversion, decoding and loss checks apply.
 
-type Coords = [number | null, number | null, number | null];
 const plain = (coords: Coords) => coords.map((v) => v ?? 0) as Vec3;
 const space = (options: {
   id: string;
   name: string;
   base: string;
-  coords: Record<string, object>;
+  coords: Record<string, CoordMeta>;
   fromBase: (coords: Vec3) => Coords;
   toBase: (coords: Vec3) => Vec3;
 }) =>
@@ -28,16 +25,15 @@ const space = (options: {
     new Color.Space({
       ...options,
       base: Color.Space.get(options.base),
-      fromBase: (coords: Coords) => options.fromBase(plain(coords)),
-      toBase: (coords: Coords) => options.toBase(plain(coords)),
-    } as never),
+      // Color.js's constructor type omits the null hue returned by its own
+      // polar models. Preserve that sentinel at runtime for achromatic samples.
+      fromBase: (coords) => options.fromBase(plain(coords)) as Vec3,
+      toBase: (coords) => options.toBase(plain(coords)),
+    }),
   );
 
 // The coefficients are shared. The base determines which R′G′B′ signals
 // enter the matrix and how its inverse is decoded back to light.
-const KR = 0.2126,
-  KB = 0.0722,
-  KG = 1 - KR - KB;
 for (const [id, name, base] of [
   ['ycbcr709', 'Y′CbCr · BT.709 OETF', 'rec709'],
   ['ycbcr-srgb', 'Y′CbCr · sRGB 编码 / BT.709 矩阵', 'srgb'],
@@ -51,15 +47,8 @@ for (const [id, name, base] of [
       cb: { range: [-0.5, 0.5] },
       cr: { range: [-0.5, 0.5] },
     },
-    fromBase: ([r, g, b]) => {
-      const y = KR * r + KG * g + KB * b;
-      return [y, (b - y) / (2 * (1 - KB)), (r - y) / (2 * (1 - KR))];
-    },
-    toBase: ([y, cb, cr]) => {
-      const r = y + 2 * (1 - KR) * cr;
-      const b = y + 2 * (1 - KB) * cb;
-      return [r, (y - KR * r - KB * b) / KG, b];
-    },
+    fromBase: (rgb) => rgbToYCbCr(rgb, 'bt709'),
+    toBase: (ycbcr) => ycbcrToRgb(ycbcr, 'bt709'),
   });
 }
 
@@ -89,7 +78,7 @@ function hexToRgb(hue: number, chroma: number, offset: number): Vec3 {
   ][sector] as Vec3;
   return rgb.map((v) => v + offset) as Vec3;
 }
-const hueCoord = { refRange: [0, 360], type: 'angle' };
+const hueCoord: CoordMeta = { refRange: [0, 360], type: 'angle' };
 space({
   id: 'hsv-hexcone',
   name: 'HSV 六棱锥',
@@ -167,21 +156,32 @@ space({
   toBase: (jch) => zcamToXyz(jch),
 });
 
-// DaVinci Wide Gamut (Blackmagic Design, DaVinci Resolve 17), linear.
-export const DWG_TO_XYZ = primariesMatrix(
-  [
-    [0.8, 0.313],
-    [0.1682, 0.9877],
-    [0.079, -0.1155],
-  ],
-  D65_XY,
-);
-Color.Space.register(
-  new RGBColorSpace({
-    id: 'dwg-linear',
-    name: 'DaVinci Wide Gamut',
-    white: 'D65',
-    referred: 'scene',
-    M: { toXYZ: DWG_TO_XYZ, fromXYZ: invert(DWG_TO_XYZ) },
-  } as never),
-);
+space({
+  id: 'cam16-ucs',
+  name: 'CAM16-UCS',
+  base: 'xyz-d65',
+  coords: {
+    j: { refRange: [0, 100] },
+    a: { refRange: [-50, 50] },
+    b: { refRange: [-50, 50] },
+  },
+  fromBase: xyzToCam16Ucs,
+  toBase: cam16UcsToXyz,
+});
+
+// ICtCp uses absolute cone responses. Scale only across this boundary, so
+// named-space conversions use the same 203 cd/m² reference as the scopes.
+space({
+  id: 'ictcp-pq',
+  name: 'ICtCp · BT.2100 PQ',
+  base: 'rec2020-linear',
+  coords: {
+    i: { range: [0, 1] },
+    ct: { range: [-0.5, 0.5] },
+    cp: { range: [-0.5, 0.5] },
+  },
+  fromBase: (rgb) =>
+    rec2020ToICtCp(rgb.map((v) => v * HDR_REFERENCE_WHITE_NITS) as Vec3),
+  toBase: (ictcp) =>
+    ictcpToRec2020(ictcp).map((v) => v / HDR_REFERENCE_WHITE_NITS) as Vec3,
+});

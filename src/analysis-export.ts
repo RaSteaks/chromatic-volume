@@ -16,9 +16,16 @@ import type { Overlay } from './overlays';
 import {
   sampleColorimetry,
   sampleDifference,
+  sampleReferences,
   type SampleSnapshot,
 } from './sample-analysis';
-import { convertColor, getTarget, type ColorTarget } from './targets';
+import { HDR_REFERENCE_WHITE_NITS } from './science/transfer';
+import {
+  convertColor,
+  getTarget,
+  sourceRange,
+  type ColorTarget,
+} from './targets';
 import { VolumeView, type VolumeData } from './volume';
 
 interface Experiment extends SampleSnapshot {
@@ -74,6 +81,8 @@ function sampleRows(
   const lut = state.target === 'lut' ? experiment.lut : null;
   const rgb = ['R', 'G', 'B'];
   const axes = ['x', 'y', 'z'];
+  const ref = sampleReferences(state);
+  const [low, high] = sourceRange(state.source, state.hdrPeak);
 
   // Keep the original lattice IDs and values, including out-of-domain points.
   // Visibility and model validity are independent, machine-readable flags.
@@ -84,6 +93,17 @@ function sampleRows(
       pinned: i + 1 === state.pinned,
       visible: experiment.visible?.[i] ?? true,
       source: state.source,
+      source_min: low,
+      source_max: high,
+      source_peak_cd_m2:
+        state.source === 'rec2100-pq'
+          ? state.hdrPeak
+          : state.source === 'rec2100-hlg'
+            ? 1000
+            : null,
+      hdr_reference_white_cd_m2: ref.hdr ? HDR_REFERENCE_WHITE_NITS : null,
+      source_reference_white_cd_m2: ref.source,
+      output_reference_white_cd_m2: ref.output,
       target: state.target,
       plot: state.plot,
       [target ? 'morph' : 'strength']: state.strength,
@@ -109,6 +129,22 @@ function sampleRows(
       );
     if (lut) {
       row.interpolation = state.interpolation;
+      for (const [name, encoding] of [
+        ['lut_input', state.lutInput],
+        ['lut_output', state.lutOutput],
+      ] as const) {
+        row[name + '_gamut'] = encoding.gamut;
+        row[name + '_transfer'] = encoding.gamma;
+        const hdrSignal = encoding.gamma === 'hlg' || encoding.gamma === 'pq';
+        row[name + '_reference_white_cd_m2'] = hdrSignal
+          ? HDR_REFERENCE_WHITE_NITS
+          : null;
+        row[name + '_peak_cd_m2'] = encoding.gamma === 'hlg' ? 1000 : null;
+        row[name + '_black_cd_m2'] =
+          encoding.gamma === 'bt1886' ? encoding.black : null;
+        row[name + '_white_cd_m2'] =
+          encoding.gamma === 'bt1886' ? encoding.white : null;
+      }
       row.lut_sha256 = state.lutHash;
       row.domain_clamped = experiment.domainClipped[i];
       const input = experiment.lutInputs[i];
@@ -120,9 +156,18 @@ function sampleRows(
       // The table returns encoded RGB. The rendered output includes the XYZ
       // mix, which can differ from the raw table result even in the same gamut.
       add('lut_output_raw', experiment.targetCoordinates[i]);
+      add('lut_decode_input', experiment.lutDecodeInputs[i]);
+      row.lut_output_limited =
+        experiment.lutDecodeInputs[i] !== experiment.targetCoordinates[i];
     } else if (state.target === 'stages') {
-      let current = experiment.sourceColors[i];
-      add('stage_input_srgb', current);
+      let current = experiment.stageInputs[i];
+      row.stage_space = state.lookSpace;
+      add('stage_input', current);
+      if (state.lookSpace === 'srgb') add('stage_input_srgb', current);
+      add('stage_mixed', experiment.stageMixed[i]);
+      add('stage_output', experiment.targetCoordinates[i]);
+      row.stage_limited =
+        experiment.stageMixed[i] !== experiment.targetCoordinates[i];
       for (const stage of state.stages) {
         current = applyStage(current, stage);
         add(`stage_${stage.id}`, current);
@@ -147,7 +192,12 @@ function sampleRows(
         );
       else if (lut)
         endpoint = convertColor(experiment.outputXyz[i], plot, 'xyz-d65');
-      else endpoint = convertColor(experiment.outputColors[i], plot);
+      else
+        endpoint = convertColor(
+          experiment.targetCoordinates[i],
+          plot,
+          state.lookSpace,
+        );
       add('plot_endpoint', endpoint, plot.channels);
     }
     // These are actual pre-camera plotting positions, not tristimulus values.
@@ -164,6 +214,9 @@ function sampleRows(
       ['output', measurement.output!],
     ] as const) {
       add(`${prefix}_xyz_d65`, stimulus.xyz, ['X', 'Y', 'Z']);
+      const white = ref[prefix];
+      row[prefix + '_y_cd_m2'] =
+        white && stimulus.xyz[1] >= 0 ? stimulus.xyz[1] * white : null;
       row[`${prefix}_chromaticity`] = stimulus.status;
       row[`${prefix}_xy_d65_x`] = stimulus.xy?.[0] ?? null;
       row[`${prefix}_xy_d65_y`] = stimulus.xy?.[1] ?? null;
@@ -177,6 +230,10 @@ function sampleRows(
       row.ab_input_delta_e_ok = pair?.input?.deltaEOK ?? null;
       row.ab_output_delta_e_00 = pair?.output?.deltaE2000 ?? null;
       row.ab_output_delta_e_ok = pair?.output?.deltaEOK ?? null;
+      if (ref.hdr) {
+        row.ab_input_delta_e_itp = pair?.inputITP ?? null;
+        row.ab_output_delta_e_itp = pair?.outputITP ?? null;
+      }
     }
     add('display_unclipped', toDisplay(experiment.outputColors[i]));
     add('display_8bit', displayChannels(experiment.outputColors[i]));
@@ -298,17 +355,18 @@ function comparisonImage(
       });
   });
   if (state.target === 'lut') {
+    const label = (encoding: LabState['lutInput']) => {
+      const name = `${encoding.gamut} / ${encoding.gamma}`;
+      if (encoding.gamma === 'bt1886')
+        return `${name} / black ${encoding.black}, white ${encoding.white} cd/m²`;
+      if (encoding.gamma === 'pq') return name + ' / reference white 203 cd/m²';
+      if (encoding.gamma === 'hlg')
+        return name + ' / reference white 203 cd/m², peak 1000 cd/m²';
+      return name;
+    };
     ctx.font = '13px sans-serif';
-    ctx.fillText(
-      `LUT IN: ${state.lutInput.gamut} / ${state.lutInput.gamma} / black ${state.lutInput.black}, white ${state.lutInput.white}`,
-      40,
-      810,
-    );
-    ctx.fillText(
-      `LUT OUT: ${state.lutOutput.gamut} / ${state.lutOutput.gamma} / black ${state.lutOutput.black}, white ${state.lutOutput.white}`,
-      840,
-      810,
-    );
+    ctx.fillText(`LUT IN: ${label(state.lutInput)}`, 40, 810);
+    ctx.fillText(`LUT OUT: ${label(state.lutOutput)}`, 840, 810);
   }
   ctx.font = '13px sans-serif';
   const leftScale = controls.axisScale(sourcePlot).english;
@@ -322,7 +380,13 @@ function comparisonImage(
   const colorMode =
     !target && state.preserve ? 'Input tracking' : 'Actual output';
   const metadata = [
-    `DISPLAY: ${displayName}`,
+    `CANVAS: ${displayName}`,
+    ...(state.source === 'rec2100-pq'
+      ? [`PQ peak: ${state.hdrPeak} cd/m²`]
+      : []),
+    ...(state.target === 'stages'
+      ? [`WORKING: ${getTarget(state.lookSpace)!.name}`]
+      : []),
     `AXES: ${axisMode}`,
     `DOTS: ${state.flatColors ? 'Flat' : 'Shaded'}`,
     `COLORS: ${colorMode}`,

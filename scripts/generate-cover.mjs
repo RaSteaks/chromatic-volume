@@ -14,6 +14,31 @@ try {
   const path = fileURLToPath(new URL('../public/cover.png', import.meta.url));
   await page.screenshot({ path });
   console.log(`Generated 1600 × 1000 cover: ${path}`);
+  if (process.argv.includes('--gallery')) {
+    // Capture the real application, including native controls and readings.
+    for (const id of ['pipeline', 'workspace', 'monitor']) {
+      await page.goto(new URL('/?fig=' + id + '&display=srgb', origin).href);
+      await page.locator('.film-plot canvas[data-painted]').waitFor();
+      if (id === 'workspace') {
+        await page.getByRole('button', { name: '暖色色块' }).click();
+        await page.locator('#film-saturation').fill('1.3');
+      }
+      if (id === 'monitor') {
+        await page.getByRole('button', { name: 'RGB Parade' }).click();
+      }
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          ),
+      );
+      await page.screenshot({
+        path: fileURLToPath(
+          new URL('../docs/images/' + id + '.png', import.meta.url),
+        ),
+      });
+    }
+  }
 } finally {
   await browser.close();
 }

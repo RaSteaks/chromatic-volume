@@ -21,7 +21,11 @@ import { applyLut, parseCube, type CubeLut } from '../src/lut';
 import { decodeState, encodeState, stateUrl } from '../src/state';
 import { sectionLines } from '../src/volume-section';
 import { D65 } from '../src/science/linear';
-import { sampleColorimetry } from '../src/sample-analysis';
+import {
+  sampleColorimetry,
+  sampleDifference,
+  sampleReferences,
+} from '../src/sample-analysis';
 
 test('chromaticity omits black and nonphysical inputs but keeps bright colours before screen clipping', () => {
   const white = sampleColorimetry(
@@ -45,6 +49,41 @@ test('chromaticity omits black and nonphysical inputs but keeps bright colours b
   expect(sampleColorimetry([0.3, 0.4, 0.2], undefined).output).toBeNull();
 });
 
+test('SDR and HDR model contracts keep their own white and never assign a display luminance to camera Log', () => {
+  const state = defaultState();
+  state.source = 'rec1886';
+  state.target = 'rec2100-pq';
+  state.pinned = 1;
+  const values: Vec3[] = [[0, 0, 0], D65];
+  const data = { sourceXyz: values, outputXyz: values };
+  const sdr = sampleDifference(state, 1, data)!;
+  expect(sampleReferences(state)).toEqual({
+    source: 100,
+    output: 203,
+    hdr: true,
+  });
+  // ST 2084 encodings of 100 and 203 cd/m², measured against its nonzero black.
+  expect(sdr.inputITP).toBeCloseTo(365.81594, 4);
+  expect(sdr.outputITP).toBeCloseTo(418.0953, 3);
+  state.source = 'arri-logc4';
+  const camera = sampleDifference(state, 1, data)!;
+  expect(camera.inputITP).toBeNull();
+  expect(camera.outputITP).toEqual(sdr.outputITP);
+  state.source = 'rec2100-pq';
+  state.target = 'lut';
+  state.lutOutput = {
+    gamut: 'srgb-linear',
+    gamma: 'bt1886',
+    white: 120,
+    black: 0,
+  };
+  expect(sampleReferences(state)).toEqual({
+    source: 203,
+    output: 120,
+    hdr: true,
+  });
+});
+
 test('v1 Y′CbCr links retain the original signal convention on both sides and when reshared', () => {
   const old: Record<string, unknown> = {
     ...defaultState(),
@@ -61,15 +100,17 @@ test('v1 Y′CbCr links retain the original signal convention on both sides and 
     selectedStage: 'saturation',
   });
   const gray: Vec3 = [0.5, 0.5, 0.5];
-  expect(convertColor(gray, getTarget(replay.target)!)).toEqual([0.5, 0, 0]);
+  expect(convertColor(gray, getTarget(replay.target)!, 'srgb')).toEqual([
+    0.5, 0, 0,
+  ]);
   expect(convertColor([0.5, 0, 0], getTarget('srgb')!, replay.target)).toEqual(
     gray,
   );
-  expect(encodeState(replay)).toContain('"v":2');
+  expect(encodeState(replay)).toContain('"v":3');
   expect(decodeState(encodeState(replay))).toEqual(replay);
   const current = decodeState(JSON.stringify({ ...old, v: 2 }))!;
   expect(current).toMatchObject({ target: 'ycbcr709', compare: 'ycbcr709' });
-  expect(convertColor(gray, getTarget(current.target)!)[0]).toBeCloseTo(
+  expect(convertColor(gray, getTarget(current.target)!, 'srgb')[0]).toBeCloseTo(
     0.4501885294,
     10,
   );
@@ -91,7 +132,10 @@ test('sharing retains the selected Look stage, export sample set and only an exp
   for (const invalid of [
     { selectedStage: 'absent' },
     { exportSamples: 'absent' },
-    { v: 3 },
+    { v: 4 },
+    { v: 3, lookSpace: 'cam16-ucs' },
+    { v: 3, hdrPeak: 2000 },
+    { v: 3, lutInput: { ...state.lutInput, gamut: 'acescg', gamma: 'hlg' } },
   ]) {
     expect(
       decodeState(JSON.stringify({ ...state, v: 2, ...invalid })),
@@ -225,12 +269,12 @@ test.each(['oklch', 'lch', 'lchuv', 'hsl', 'hsv'])(
   (id) => {
     for (const gray of [0, 0.5, 1]) {
       const input: Vec3 = [gray, gray, gray];
-      const coords = convertColor(input, getTarget(id)!);
+      const coords = convertColor(input, getTarget(id)!, 'srgb');
       const swatch = convertColor(coords, getTarget('srgb')!, id);
       swatch.forEach((v) => expect(v).toBeCloseTo(gray, 6));
       for (const plot of ['xyz-d65', 'oklab', 'lab', 'srgb-linear']) {
         const model = getTarget(plot)!;
-        const left = targetPosition(convertColor(input, model), model);
+        const left = targetPosition(convertColor(input, model, 'srgb'), model);
         const right = targetPosition(convertColor(coords, model, id), model);
         right.forEach((v, i) => expect(v).toBeCloseTo(left[i], 7));
       }
@@ -241,7 +285,15 @@ test('legacy teaching-stage URLs migrate to a common plot space', () => {
   const state = defaultState();
   state.source = 'srgb-linear';
   state.target = 'stages';
-  expect(decodeState(encodeState(state))?.plot).toBe('oklab');
+  expect(decodeState(encodeState(state))).toMatchObject({
+    plot: 'dwg-intermediate',
+    lookSpace: 'dwg-intermediate',
+  });
+  for (const v of [1, 2]) {
+    const restored = decodeState(JSON.stringify({ ...state, v }));
+    expect(restored).toMatchObject({ plot: 'oklab', lookSpace: 'srgb' });
+    expect(decodeState(encodeState(restored!))).toEqual(restored);
+  }
 });
 
 describe('Oklab face sections', () => {

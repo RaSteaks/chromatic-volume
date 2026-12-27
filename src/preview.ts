@@ -1,4 +1,5 @@
-import { cssColor } from './display';
+import { renderMonitorFromAP0 } from './science/monitor';
+import { acescctEncode, davinciEncode } from './science/transfer';
 import { el } from './dom';
 import { defaultState } from './model';
 import {
@@ -17,32 +18,46 @@ export function mountPreviewPage(root: HTMLElement) {
   const state = defaultState();
   // Leave room for the cube's corners throughout a full turn, including shallow card viewports.
   state.zoom = 0.82;
-  const target = getTarget('oklab')!;
+  state.source = 'acescg';
+  state.target = 'rec1886';
+  const target = getTarget(state.target)!;
+  const exchange = getTarget('aces2065-1')!;
   const samples = createSourceSamples(state.density, state.source);
-  const coordinates = samples.map((point) => convertColor(point, target));
+  // The two positions describe the same sample before and after rendering.
+  // Track it with the same ACES display preview on both sides.
+  const rendered = samples.map((point) =>
+    renderMonitorFromAP0(convertColor(point, exchange, state.source), 'rec709'),
+  );
+  const colors = rendered.map((sample) => sample.preview);
   const source: VolumeData = {
     guides: plotGuides(getTarget(state.source)!, state.equalAxes),
     positions: samples.map(sourcePosition),
-    colors: samples,
+    colors,
     axes: ['R', 'G', 'B'],
     cube: true,
   };
   const destination: VolumeData = {
     guides: plotGuides(target, state.equalAxes),
-    positions: coordinates.map((point) =>
-      targetPosition(point, target, state.equalAxes),
+    positions: rendered.map((sample) =>
+      targetPosition(sample.signal, target, state.equalAxes),
     ),
-    colors: samples,
+    colors,
     axes: target.axes,
-    cube: false,
+    cube: true,
   };
   const canvases = [
-    el('canvas', { role: 'img', 'aria-label': '源 sRGB 色体积' }),
-    el('canvas', { role: 'img', 'aria-label': '目标 Oklab 色体积' }),
+    el('canvas', { role: 'img', 'aria-label': 'ACEScg 场景线性色体积' }),
+    el('canvas', {
+      role: 'img',
+      'aria-label': 'ACES 2.0 输出的 Rec.709 BT.1886 色体积',
+    }),
   ];
   const stage = el(
     'div',
-    { class: 'preview-volumes', 'aria-label': 'sRGB 到 Oklab 自动演示' },
+    {
+      class: 'preview-volumes',
+      'aria-label': 'ACEScg 通过 ACES 2.0 输出到 Rec.709 自动演示',
+    },
     ...canvases.map((canvas, index) =>
       el(
         'section',
@@ -50,46 +65,33 @@ export function mountPreviewPage(root: HTMLElement) {
         el(
           'h2',
           {},
-          index === 0 ? 'sRGB' : 'Oklab',
-          el('span', {}, index === 0 ? '编码 RGB' : '感知空间'),
+          index === 0 ? 'ACEScg' : 'Rec.709',
+          el('span', {}, index === 0 ? 'AP1 · 线性' : 'BT.1886 · 100 nit'),
         ),
         canvas,
-        el('p', {}, index === 0 ? 'R / G / B' : 'L / a / b'),
+        el('p', {}, index === 0 ? 'R / G / B · ACES 白' : 'R′ / G′ / B′ · D65'),
       ),
     ),
   );
-  const n = state.density;
-  const red = (n - 1) * n ** 2;
-  const green = (n - 1) * n;
-  const blue = n - 1;
-  // Read the actual three lattice vertices cited in the workbench. The
-  // legend is independent of viewing angle and the 8-bit display colours.
+  // A reference grey independent of the grid and its density.
+  const reference = renderMonitorFromAP0([0.18, 0.18, 0.18], 'rec709');
   const lightness = el(
     'div',
     { class: 'preview-lightness' },
-    el('span', {}, 'Oklab 明度 L'),
-    ...(
-      [
-        ['黄', red + green],
-        ['红', red],
-        ['蓝', blue],
-      ] as const
-    ).map(([name, i]) =>
-      el(
-        'span',
-        {},
-        el('i', { style: `background:${cssColor(samples[i])}` }),
-        name,
-        el('code', {}, coordinates[i][0].toFixed(4)),
-      ),
-    ),
+    el('span', {}, '18% 灰'),
+    ...[
+      ['DaVinci Intermediate', davinciEncode(0.18).toFixed(4)],
+      ['ACEScct', acescctEncode(0.18).toFixed(4)],
+      ['BT.1886', reference.signal[1].toFixed(4)],
+      ['Y', reference.nits.toFixed(2) + ' cd/m²'],
+    ].map(([name, value]) => el('span', {}, name, el('code', {}, value))),
   );
   const cover = el('img', {
     class: 'preview-cover',
     src: '/cover.png',
     width: 1600,
     height: 1000,
-    alt: 'Chromatic Volume：源 sRGB 与目标 Oklab 的三维色体积对比',
+    alt: 'ACEScg 场景光与 ACES 2.0 Rec.709 监看信号对比',
   });
   const status = el('p', { class: 'preview-status', role: 'status' });
   const page = el(
@@ -113,7 +115,7 @@ export function mountPreviewPage(root: HTMLElement) {
           }),
           'Chromatic Volume',
         ),
-        el('p', {}, `${samples.length} 个采样点 · D65 · 等单位轴比例`),
+        el('p', {}, `ACES 2.0 · ${samples.length} 点 · 两侧同色跟踪`),
       ),
       stage,
       el('div', { class: 'preview-meta' }, lightness),

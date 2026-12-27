@@ -5,11 +5,33 @@ import type { Vec3 } from '../model';
 export const bayerChannel = (x: number, y: number) =>
   y % 2 === 0 ? (x % 2 === 0 ? 0 : 1) : x % 2 === 0 ? 1 : 2;
 
-/** Simulate a linear CFA from an sRGB chart; return sRGB display images. */
-export function simulateBayer(source: Vec3[][]) {
-  const raw = source.map((row, y) =>
-    row.map((rgb, x) => decodeTransfer(rgb[bayerChannel(x, y)], 'srgb')),
+/**
+ * Idealized RGGB samples from a D65 RGB test chart. The video path uses
+ * BT.1886 with black 0, white 100 cd/m², then normalizes white to 1.
+ * It models one channel per site, without camera spectral sensitivities.
+ * The default preserves the original sRGB-domain error and PSNR.
+ */
+export function simulateBayer(
+  source: Vec3[][],
+  transfer: 'srgb' | 'bt1886' = 'srgb',
+) {
+  const sourceLinear = source.map((row) =>
+    row.map(
+      (rgb) => rgb.map((v) => decodeTransfer(v, transfer, 0, 100)) as Vec3,
+    ),
   );
+  const raw = sourceLinear.map((row, y) =>
+    row.map((rgb, x) => rgb[bayerChannel(x, y)]),
+  );
+  const rebuiltLinear = demosaic(raw);
+  const linearError = rebuiltLinear.map((row, y) =>
+    row.map(
+      (rgb, x) =>
+        rgb.map((v, c) => Math.abs(v - sourceLinear[y][x][c])) as Vec3,
+    ),
+  );
+  // Preview colours use the browser's sRGB interchange representation.
+  // The two unmeasured channels in the mosaic are black for illustration.
   const mosaic = raw.map((row, y) =>
     row.map((v, x) => {
       const rgb: Vec3 = [0, 0, 0];
@@ -17,27 +39,44 @@ export function simulateBayer(source: Vec3[][]) {
       return rgb;
     }),
   );
-  const rebuilt = demosaic(raw).map((row) =>
+  const rebuilt = rebuiltLinear.map((row) =>
     row.map((rgb) => rgb.map((v) => encodeTransfer(v, 'srgb')) as Vec3),
   );
-  // Compare in the displayed sRGB code domain, consistently for error and PSNR.
-  // This is separate from the linear-light domain used for CFA interpolation.
+  // Include all three components per pixel, including measured sites with
+  // zero residual. Amplification and clipping affect the error image only.
+  const domain = transfer === 'bt1886' ? 'linear' : 'srgb';
+  const errorGain = 4;
+  let mse = 0;
   const error = rebuilt.map((row, y) =>
     row.map(
       (rgb, x) =>
-        rgb.map((v, c) =>
-          Math.min(Math.abs(v - source[y][x][c]) * 4, 1),
-        ) as Vec3,
-    ),
-  );
-  let mse = 0;
-  rebuilt.forEach((row, y) =>
-    row.forEach((rgb, x) =>
-      rgb.forEach((v, c) => (mse += (v - source[y][x][c]) ** 2)),
+        rgb.map((v, c) => {
+          const difference =
+            domain === 'linear'
+              ? linearError[y][x][c]
+              : Math.abs(v - source[y][x][c]);
+          mse += difference ** 2;
+          const amplified = Math.min(difference * errorGain, 1);
+          return domain === 'linear'
+            ? encodeTransfer(amplified, 'srgb')
+            : amplified;
+        }) as Vec3,
     ),
   );
   mse /= source.length * source[0].length * 3;
-  return { mosaic, rebuilt, error, psnr: 10 * Math.log10(1 / mse) };
+  return {
+    sourceLinear,
+    raw,
+    rebuiltLinear,
+    linearError,
+    mosaic,
+    rebuilt,
+    error,
+    mse,
+    psnr: 10 * Math.log10(1 / mse),
+    domain,
+    errorGain,
+  };
 }
 
 /** Bilinear interpolation in linear light, retaining measured channels. */

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { catalogue, requestedFigure } from '../src/shell';
 import { volumeFigures } from '../src/volume-figures';
+import { groups as pipeline } from '../src/figures/pipeline';
 import { groups as transform } from '../src/figures/transform';
 import { groups as chromaticity } from '../src/figures/chromaticity';
 import { groups as spectrum } from '../src/figures/spectrum';
@@ -9,6 +10,7 @@ import { groups as pixels } from '../src/figures/pixels';
 import { groups as perception } from '../src/figures/perception';
 
 const modules = {
+  pipeline,
   transform,
   chromaticity,
   spectrum,

@@ -261,7 +261,7 @@ test('publication preserves live gamut percentages and the in-page mouse mapping
   expect(svg).toContain('99.44%');
   expect(svg).toContain('87.76%');
   expect(svg).toContain('Adobe RGB (1998)');
-  expect(svg).toContain('Display P3');
+  expect(svg).toContain('P3-D65');
   expect(svg).toContain('data:image/png;base64,');
   await page.keyboard.press('Escape');
   expect(await read()).toBe(original);
@@ -280,7 +280,7 @@ test('new figure choices and back navigation retain presentation and display ove
   await expect(page.getByRole('button', { name: '退出演示' })).toBeVisible();
   await expect(picker).toHaveValue('transfer');
   await page.getByRole('link', { name: '拍摄', exact: true }).click();
-  await expect(page).toHaveURL(/fig=blackbody&display=srgb&mode=present/);
+  await expect(page).toHaveURL(/fig=pipeline&display=srgb&mode=present/);
   await expect(page.locator('.reading-strip')).toBeVisible();
 });
 

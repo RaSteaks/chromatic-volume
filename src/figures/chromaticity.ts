@@ -40,6 +40,7 @@ import {
   frame,
   INK,
   label,
+  labelFont,
   playback,
   polyline,
   probe,
@@ -165,24 +166,37 @@ function wavelengthTicks(
 }
 
 // ------------------------------------------------------------------ gamuts
-const gamuts = [
-  { id: 'srgb-linear', name: 'sRGB / Rec.709' },
-  { id: 'p3-linear', name: 'Display P3' },
-  { id: 'a98rgb-linear', name: 'Adobe RGB (1998)' },
-  { id: 'rec2020-linear', name: 'Rec.2020' },
-  { id: 'prophoto-linear', name: 'ProPhoto RGB' },
-  { id: 'acescg', name: 'ACES AP1' },
-  { id: 'camera-sgamut3', name: 'S-Gamut3' },
-  { id: 'camera-arri4', name: 'ARRI Wide Gamut 4' },
-  { id: 'dwg-linear', name: 'DaVinci Wide Gamut' },
+// Present delivery, working and camera gamuts first. Keep the original
+// playback indices stable. A transfer function cannot add an xy triangle:
+// BT.709 and sRGB share primaries, as do BT.2020 and Nikon N-Gamut.
+const gamutChoices = [
+  { id: 'srgb-linear', name: 'BT.709', cycle: 0 },
+  { id: 'p3-linear', name: 'P3-D65', cycle: 1 },
+  { id: 'rec2020-linear', name: 'BT.2020', cycle: 3 },
+  { id: 'dwg-linear', name: 'DaVinci Wide Gamut', cycle: 8 },
+  { id: 'acescg', name: 'ACES AP1', cycle: 5 },
+  { id: 'aces2065-1', name: 'ACES AP0', cycle: 9 },
+  { id: 'camera-arri4', name: 'ARRI Wide Gamut 4', cycle: 7 },
+  { id: 'camera-sgamut3cine', name: 'Sony S-Gamut3.Cine', cycle: 10 },
+  { id: 'camera-redwide', name: 'REDWideGamutRGB', cycle: 11 },
+  { id: 'camera-canon', name: 'Canon Cinema Gamut', cycle: 12 },
+  { id: 'camera-arri3', name: 'ARRI Wide Gamut 3', cycle: 13 },
+  { id: 'camera-sgamut3', name: 'Sony S-Gamut3', cycle: 6 },
+  { id: 'camera-vgamut', name: 'Panasonic V-Gamut', cycle: 14 },
+  { id: 'camera-blackmagic', name: 'Blackmagic Wide Gamut', cycle: 15 },
+  { id: 'camera-dgamut', name: 'DJI D-Gamut', cycle: 16 },
+  { id: 'a98rgb-linear', name: 'Adobe RGB (1998)', cycle: 2 },
+  { id: 'prophoto-linear', name: 'ProPhoto RGB', cycle: 4 },
 ];
 /** Native primaries and adopted white, before chromatic adaptation. */
-export const gamutPrimaries = gamuts.map((gamut) => {
-  const space = Color.Space.get(gamut.id);
-  const m = space.M.toXYZ;
-  const xy = [0, 1, 2].map((c) => xyzToXy([m[0][c], m[1][c], m[2][c]]));
-  return { ...gamut, xy, white: xyzToXy(space.white) };
-});
+export const gamutPrimaries = [...gamutChoices]
+  .sort((a, b) => a.cycle - b.cycle)
+  .map((gamut) => {
+    const space = Color.Space.get(gamut.id);
+    const m = space.M.toXYZ;
+    const xy = [0, 1, 2].map((c) => xyzToXy([m[0][c], m[1][c], m[2][c]]));
+    return { ...gamut, xy, white: xyzToXy(space.white) };
+  });
 
 const daylight = Array.from({ length: 60 }, (_, i) =>
   daylightXy(4000 + (21000 * i) / 59),
@@ -246,6 +260,11 @@ function horseshoe({
     { id: 'free', name: '自由取点', xy: null },
     { id: 'manual', name: '输入 xy', xy: D65_XY },
     { id: 'd65', name: 'D65 白点', xy: D65_XY },
+    {
+      id: 'aces-white',
+      name: 'ACES 白点',
+      xy: gamutPrimaries.find((g) => g.id === 'aces2065-1')!.white,
+    },
     { id: 'planck6504', name: '6504 K 黑体', xy: blackbodyXy(6504) },
     { id: 'planck99000', name: '99000 K 黑体', xy: blackbodyXy(99000) },
   ];
@@ -266,11 +285,18 @@ function horseshoe({
     };
   });
   provideCsv(
-    '导出九种色域的原生基色、白点、面积比和覆盖率，所选行附带当前取样坐标',
+    `导出 ${gamutPrimaries.length} 种色域的原生基色、白点、面积比和覆盖率，所选行附带当前取样坐标`,
     () =>
       gamutPrimaries.map((gamut, index) => {
         const result = metricsFor(gamut);
         const [red, green, blue] = gamut.xy;
+        const [redUv, greenUv, blueUv, whiteUv, referenceWhiteUv] = [
+          red,
+          green,
+          blue,
+          gamut.white,
+          comparison.white,
+        ].map(xyToUvPrime);
         const reading =
           index === gamutIndex && point ? probeReading(point, gamut) : null;
         return {
@@ -298,6 +324,22 @@ function horseshoe({
           probe_cct_K: reading?.temperature?.cct ?? null,
           probe_duv: reading?.temperature?.duv ?? null,
           probe_delta_uv_prime_white: reading?.whiteDistance ?? null,
+          // Keep the original columns stable and expose both sets of native
+          // coordinates displayed in the table, including the comparison white.
+          gamut_id: gamut.id,
+          reference_id: comparison.id,
+          red_u_prime: redUv[0],
+          red_v_prime: redUv[1],
+          green_u_prime: greenUv[0],
+          green_v_prime: greenUv[1],
+          blue_u_prime: blueUv[0],
+          blue_v_prime: blueUv[1],
+          white_u_prime: whiteUv[0],
+          white_v_prime: whiteUv[1],
+          reference_white_x: comparison.white[0],
+          reference_white_y: comparison.white[1],
+          reference_white_u_prime: referenceWhiteUv[0],
+          reference_white_v_prime: referenceWhiteUv[1],
         };
       }),
     () => cycle.pause(),
@@ -310,13 +352,35 @@ function horseshoe({
     '取样点在当前视野外，读数仍保留。',
   );
   const metrics = el('div', { class: 'readout-list gamut-metrics' });
-  const compareSelect = select('对照色域', gamuts, comparison.id, (id) => {
-    comparison = gamutPrimaries.find((g) => g.id === id)!;
-    update();
-  });
+  const selectedSelect = select(
+    '所选色域',
+    gamutChoices,
+    gamutPrimaries[gamutIndex].id,
+    (id) => {
+      cycle.pause();
+      cycle.set(gamutChoices.find((g) => g.id === id)!.cycle);
+    },
+  );
+  const selectedInput = selectedSelect.querySelector('select')!;
+  const compareSelect = select(
+    '对照色域',
+    gamutChoices,
+    comparison.id,
+    (id) => {
+      cycle.pause();
+      comparison = gamutPrimaries.find((g) => g.id === id)!;
+      update();
+    },
+  );
   readout.append(
-    gamutInfo,
-    el('div', { class: 'readout-list' }, compareSelect, metrics),
+    el(
+      'div',
+      { class: 'readout-list' },
+      selectedSelect,
+      compareSelect,
+      gamutInfo,
+    ),
+    metrics,
     el('div', { class: 'readout-list' }, probeInfo, outsideView),
   );
   const frameFor = (width: number, height: number) => {
@@ -470,15 +534,38 @@ function horseshoe({
       ctx.restore();
       // The data rectangle fits the selected primaries. The legend belongs
       // to the canvas so it stays put when the coordinate range changes.
-      label(ctx, '— ' + gamut.name, 16, 14, INK.bright, 'left', size + 1);
+      const selectedName = '— ' + gamut.name;
+      const referenceName = '┄ ' + comparison.name;
+      // Two long camera names can collide on a phone. Reserve two lines
+      // inside the same top margin to keep the plotted coordinates fixed.
+      ctx.save();
+      ctx.font = labelFont(size + 1);
+      const separate =
+        width < stackedLegendWidth &&
+        gamut.id !== comparison.id &&
+        ctx.measureText(selectedName).width +
+          ctx.measureText(referenceName).width >
+          width - 44;
+      ctx.restore();
+      label(
+        ctx,
+        selectedName,
+        16,
+        separate ? 9 : 14,
+        INK.bright,
+        'left',
+        size + 1,
+      );
       if (gamut.id !== comparison.id) {
+        const narrow = width < stackedLegendWidth;
+        const top = separate ? 25 : 14;
         label(
           ctx,
-          '┄ ' + comparison.name,
-          width < stackedLegendWidth ? width - 14 : 16,
-          width < stackedLegendWidth ? 14 : 35,
+          referenceName,
+          narrow ? width - 14 : 16,
+          narrow ? top : 35,
           '#ffdb90',
-          width < stackedLegendWidth ? 'right' : 'left',
+          narrow ? 'right' : 'left',
           size + 1,
         );
       }
@@ -586,7 +673,7 @@ function horseshoe({
       ...[...p, ...xyToUvPrime(p)].map((v) => formatReadout(v)),
     ]);
     gamutInfo.replaceChildren(
-      el('strong', {}, `${g.name} 基色与白点`),
+      el('strong', {}, '原生基色与白点'),
       readoutTable(['', 'x', 'y', 'u′', 'v′'], rows, 7),
       el(
         'span',
@@ -652,14 +739,15 @@ function horseshoe({
     id: 'gamut-cycle',
     label: '色域',
     min: 0,
-    max: gamuts.length - 1,
+    max: gamutPrimaries.length - 1,
     step: 1,
     value: 0,
     speed: 0.4,
-    format: (v) => gamuts[v].name,
+    format: (v) => gamutPrimaries[v].name,
     onChange: (next) => {
       if (next !== gamutIndex) {
         gamutIndex = next;
+        selectedInput.value = gamutPrimaries[next].id;
         update();
       }
     },
@@ -953,7 +1041,10 @@ const primariesRgb = [
 /** Constant L and hue, chroma 0 → the primary's chroma, in the given Lab-like space. */
 function hueLine(space: string, rgb: readonly number[], steps = 40) {
   const model = Color.Space.get(space);
-  const [L, a, b] = model.from('srgb', [...rgb] as Vec3).map((v) => v ?? 0);
+  // These unit RGB vertices are linear BT.709 primaries and secondaries.
+  const [L, a, b] = model
+    .from('srgb-linear', [...rgb] as Vec3)
+    .map((v) => v ?? 0);
   const xyz: Vec3[] = [];
   for (let i = 0; i <= steps; i++) {
     const s = i / steps;
@@ -1119,18 +1210,25 @@ const figures: FigureDef[] = [
       '白色实线和圆点标出所选色域与白点，金色虚线和方框标出对照。光谱轨迹与紫线围成可见色度范围。',
     grade: 'reference',
     highlight:
-      '在「读数位置」切换 D65 与 6504 K 黑体，观察相近色温下的色度差异。两者的相关色温都约为 6504 K，D65 的 Duv 约为 +0.0032，黑体位于普朗克轨迹上。色域三角形描述基色的色度边界，显示亮度和传递函数需另行指定。',
+      '选择摄影机色域，与 BT.709、P3-D65 或 BT.2020 的三角形对照。切换到 ACES AP0 或 AP1，可在白点附近比较 ACES 白点与 D65。色域三角形描述基色的色度边界，显示亮度和传递函数需另行指定。',
     provenance: {
       method: '独立数值对照',
-      verification:
-        '与 Colour Science 0.4.4 的 Ohno 2013 算法比较 7 个色度点，CCT 和 Duv 的绝对容差分别为 0.1 K 和 10⁻⁶。另用黑体光谱核对 9 条等色温线的两端（Duv = ±0.02），反算温度容差 0.001 K。另用 SciPy 半空间求交核对 81 对色域在 xy 和 u′v′ 的面积比与覆盖率，绝对容差 10⁻⁹。',
-      data: 'CIE 1931 2° 采用 CIE 2019 原表（CC BY-SA 4.0），CIE 1964 10° 来自 Colour Science 0.4.4。基色取自各空间原生 RGB→XYZ 矩阵。',
+      verification: `与 Colour Science 0.4.4 的 Ohno 2013 算法比较 7 个色度点，CCT 和 Duv 的绝对容差分别为 0.1 K 和 10⁻⁶。另用黑体光谱核对 9 条等色温线的两端（Duv = ±0.02），反算温度容差 0.001 K。用 SciPy 半空间求交核对 ${gamutPrimaries.length ** 2} 对色域在 xy 和 u′v′ 的面积比与覆盖率，绝对容差 10⁻⁹。`,
+      data: 'CIE 1931 2° 采用 CIE 2019 原表（CC BY-SA 4.0），CIE 1964 10° 来自 Colour Science 0.4.4。基色取自各空间原生 RGB→XYZ 矩阵。BT.709 与 sRGB 共用基色，BT.2020 与 Nikon N-Gamut 共用基色，各绘制一次。',
       domain:
         '2° 与 10° 光谱轨迹均采用 360–830 nm、1 nm 网格。普朗克轨迹按 2° 观察者积分，CCT 与 Duv 取 CIE 1960 uv 最近点。D65 参考点取 xy (0.3127, 0.3290)。填色和物理刺激判断使用 2° 轨迹的凸包。xy 距边界约 0.00071 以内按三位小数基色的舍入量标为近边界，XYZ 为负时仍按域外处理。面积用各平面的原生基色三角形逐边求交，保留光谱轨迹外的顶点。视野缩放不改变面积或分母。',
       approximation: `底色在 ${displayName} 中裁剪负线性通道、将最大通道归一为 1，再混入暗底。10° 轨迹供叠加对照，基色与 CCT 使用 2°。`,
       reference:
         'CIE 15:2018，Ohno, LEUKOS 10(1), 2014。ProPhoto RGB 采用 CSS Color 4 的六位小数基色。',
       links: [
+        {
+          label: 'Academy · ACES2065-1 基色与白点',
+          href: 'https://docs.acescentral.com/encodings/aces2065-1/',
+        },
+        {
+          label: 'Blackmagic Design · DaVinci Wide Gamut',
+          href: 'https://documents.blackmagicdesign.com/InformationNotes/DaVinci_Resolve_17_Wide_Gamut_Intermediate.pdf',
+        },
         {
           label: 'W3C · ProPhoto RGB 基色',
           href: 'https://www.w3.org/TR/css-color-4/#predefined-prophoto-rgb',
@@ -1167,7 +1265,7 @@ const figures: FigureDef[] = [
   {
     id: 'hue-lines',
     conditions:
-      'CIELAB (D65) 与 Oklab · 等 L、等 h · 端点为 sRGB 三原色和三种二次色',
+      'CIELAB (D65) 与 Oklab · 等 L、等 h · 端点为 BT.709 三原色和三种二次色',
     reading: `虚线和实线分别是 CIELAB 与 Oklab 保持明度和色相角、从灰增加到端点色度的 xy 路径。下方色带在 ${displayName} 中预览，黑白底边标记被裁剪的色块。路径和漂移读数使用裁剪前的坐标。`,
     grade: 'reference',
     highlight:
@@ -1176,7 +1274,7 @@ const figures: FigureDef[] = [
       method: '模型对照',
       verification:
         '对 6 个端点分别在另一空间量出每条路径的最大色相漂移。跳过 Oklab C < 0.02 或 CIELAB C*ab < 5 的近灰段，避免色相角不稳定。',
-      data: 'sRGB 三原色及青、品红、黄三种二次色',
+      data: 'BT.709 三原色及青、品红、黄三种二次色',
       domain:
         '每条线保持端点的 L 与 h，色度线性增加；CIELAB 与 Oklab 均以 D65 为参考白',
       approximation: '漂移只说明两空间彼此不一致，哪条更接近视觉需对照实验数据',

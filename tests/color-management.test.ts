@@ -92,3 +92,20 @@ describe('managed LUT', () => {
     expect(decodeState(encodeState(state))).toBeNull();
   });
 });
+
+test('a PQ output decodes only defined signals and preserves the original LUT values', () => {
+  const cube = parseCube(
+    ['LUT_3D_SIZE 2', ...Array(8).fill('2 2 2')].join('\n'),
+  );
+  const result = managedLut(
+    [0, 0, 0],
+    cube,
+    settings,
+    { ...settings, gamut: 'rec2020-linear', gamma: 'pq' },
+    1,
+  );
+  expect(result.output).toEqual([2, 2, 2]);
+  expect(result.decodeInput).toEqual([1, 1, 1]);
+  expect(result.xyz[1] * 203).toBeCloseTo(10000, 8);
+  expect(result.clipped).toBe(false);
+});

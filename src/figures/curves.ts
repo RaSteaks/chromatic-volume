@@ -2,9 +2,11 @@ import { decodeCamera, encodeCamera } from '../camera-transfers';
 import { encodeTransfer } from '../color-management';
 import type { Reading } from '../presentation';
 import { button, el, slider, toggle } from '../dom';
-import { aces2Srgb } from '../science/aces2';
+import { aces2, aces2SrgbCode } from '../science/aces2';
 import { agx, hable, reinhard } from '../science/tonemap';
 import {
+  acescctDecode,
+  acescctEncode,
   davinciDecode,
   davinciEncode,
   hlgEncode,
@@ -48,6 +50,8 @@ interface Curve {
   extrapolateAfter?: number;
   /** A production grey card can sit at a different input on a display-light curve. */
   grayCard?: { input: number; label: string };
+  /** Display-linear Y relative to a 100 cd/m² white, for tone maps only. */
+  light?: (x: number) => number;
   value: (x: number) => number;
 }
 function marker(
@@ -163,6 +167,7 @@ function curveFigure<C extends Curve>(options: {
   signalTop?: number;
   markers: [number, string][];
   strips?: boolean;
+  webCurves?: C[];
   initial: number;
   summary: Summary<C>;
   /** Null omits the extra line. An empty string reserves it outside its valid domain. */
@@ -176,7 +181,12 @@ function curveFigure<C extends Curve>(options: {
     describePlate,
     provideCsv,
   }: FigureContext) => {
-    const visible = new Set(options.curves.map((c) => c.id));
+    const primary = options.curves
+      .filter((c) => c.id !== 'srgb')
+      .map((c) => c.id);
+    const visible = new Set(primary);
+    let display: 'bt1886' | 'srgb' = 'bt1886';
+    const encodingName = () => (display === 'bt1886' ? 'BT.1886' : 'sRGB');
     const sampleIndex = (ev: number) =>
       Math.round((ev - options.x[0]) / exposureStep);
     let index = sampleIndex(options.initial);
@@ -198,7 +208,7 @@ function curveFigure<C extends Curve>(options: {
     const exposureLabel = el('strong', {});
     const rangeHeading = el('span', { class: 'curve-head' });
     const rows = options.curves.map((curve, i) => {
-      const symbol = ['●', '▲', '■', '◆', '✚', '✕', '▼', '⬟'][i];
+      const symbol = ['●', '▲', '■', '◆', '✚', '✕', '▼', '⬟', '★'][i];
       const value = el('code', {});
       const detail = document.createTextNode('');
       const extra = el('span', { class: 'curve-extra', hidden: true });
@@ -215,8 +225,16 @@ function curveFigure<C extends Curve>(options: {
         el('small', {}, detail, ' ', extra),
       );
       const trace = curveTrace(curve, options.x, options.linear);
-      const strip = options.strips
-        ? trace.points.map((p) => css([p.signal, p.signal, p.signal]))
+      // Strips show the display's light, independent of the selected code
+      // representation. A BT.1886 signal cannot be painted as a CSS code.
+      const strip = curve.light
+        ? trace.points.map((p) => {
+            const gray = encodeTransfer(
+              curve.light!(options.linear(p.ev)),
+              'srgb',
+            );
+            return css([gray, gray, gray]);
+          })
         : [];
       const key = button(
         symbol + ' ' + curve.name,
@@ -251,6 +269,8 @@ function curveFigure<C extends Curve>(options: {
         view === 'slope' ? '信号 / 档' : '编码信号',
         rangeLabel(BITS, range),
       ];
+      if (options.strips)
+        items.push('Rec.709 · ' + encodingName() + ' · 100 cd/m²');
       if (!options.strips) items.push(nominal ? '仅标称段' : '含外推');
       return items.join(' · ');
     };
@@ -325,7 +345,12 @@ function curveFigure<C extends Curve>(options: {
           shortXLabel: options.strips
             ? '相对中灰的场景曝光 / EV'
             : '相对各自参考白 / EV',
-          yLabel: view === 'signal' ? options.yLabel : '斜率（信号 / 档）',
+          yLabel:
+            view === 'slope'
+              ? '斜率（信号 / 档）'
+              : options.strips
+                ? '显示值（' + encodingName() + '）'
+                : options.yLabel,
           xFormat: (v) => {
             if (compactTicks && v % 2 !== 0) return '';
             return v > 0 ? `+${v}` : String(v);
@@ -528,6 +553,8 @@ function curveFigure<C extends Curve>(options: {
             const pair = i === index ? delta(trace) : null;
             return {
               curve: curve.name,
+              display_encoding: options.strips ? encodingName() : null,
+              display_y_cd_m2: curve.light ? curve.light(input) * 100 : null,
               selected: i === index,
               ev: point.ev,
               ev_reference: options.evReference,
@@ -683,8 +710,10 @@ function curveFigure<C extends Curve>(options: {
         // One SDR signal, one display-referred HDR signal and one camera log
         // are more informative than three coincident whites on the full chart.
         const compact =
-          shown.length === 8
-            ? shown.filter((r) => ['srgb', 'pq', 'slog3'].includes(r.curve.id))
+          shown.length >= 8
+            ? shown.filter((r) =>
+                ['rec709', 'pq', 'slog3'].includes(r.curve.id),
+              )
             : shown.slice(0, 3);
         measure(['曝光', stops(ev)], ...compact.map(read));
       }
@@ -695,7 +724,7 @@ function curveFigure<C extends Curve>(options: {
         `${formatReadout(ev, 2, true)} EV`,
       );
       exposureLabel.textContent = `${formatReadout(ev, 2, true)} 档 · 线性 ${options.linear(ev).toPrecision(4)}`;
-      rangeHeading.textContent = `码值 ${rangeLabel(BITS, range)} · ${view === 'slope' ? '斜率' : '信号'}`;
+      rangeHeading.textContent = `${options.strips ? encodingName() + ' · ' : ''}码值 ${rangeLabel(BITS, range)} · ${view === 'slope' ? '斜率' : '信号'}`;
       for (const row of shown) {
         row.element.classList.toggle('focused', row.curve.id === focus);
         row.key.setAttribute('aria-pressed', String(row.curve.id === focus));
@@ -714,7 +743,9 @@ function curveFigure<C extends Curve>(options: {
             ? `公式外推 · 信号 ${signal}${nominal ? ' · 图外' : ''}`
             : `码值 ${code(point.signal)} · ${scaled}`;
         }
-        const extra = options.extra?.(row.curve, ev, range);
+        const extra = row.curve.light
+          ? `显示 Y ${formatReadout(100 * row.curve.light(options.linear(ev)), 4)} cd/m²`
+          : options.extra?.(row.curve, ev, range);
         row.extra.hidden = extra == null;
         row.extra.textContent = extra ?? '';
       }
@@ -768,10 +799,11 @@ function curveFigure<C extends Curve>(options: {
     );
     zoom.title = '查看游标附近的 4 EV';
     const groups = [
+      { id: 'film', name: '影视', ids: primary },
       { id: 'all', name: '全部', ids: options.curves.map((c) => c.id) },
       { id: 'sdr', name: 'SDR', ids: ['srgb', 'rec709', 'gamma24'] },
       { id: 'hdr', name: 'HDR', ids: ['pq', 'hlg'] },
-      { id: 'log', name: 'Log', ids: ['logc4', 'slog3', 'di'] },
+      { id: 'log', name: 'Log', ids: ['logc4', 'slog3', 'di', 'acescct'] },
     ];
     const boxes = new Map<string, HTMLInputElement>();
     const families = options.strips
@@ -779,7 +811,7 @@ function curveFigure<C extends Curve>(options: {
       : select(
           '曲线组',
           [...groups, { id: 'custom', name: '自选' }],
-          'all',
+          'film',
           (id) => {
             const group = groups.find((g) => g.id === id);
             if (!group) return;
@@ -811,6 +843,27 @@ function curveFigure<C extends Curve>(options: {
     const quicker = step(
       '',
       families,
+      options.webCurves
+        ? segmented(
+            '显示编码',
+            [
+              { id: 'bt1886', name: 'BT.1886' },
+              { id: 'srgb', name: 'sRGB' },
+            ] as const,
+            display,
+            (id) => {
+              display = id;
+              const curves =
+                display === 'bt1886' ? options.curves : options.webCurves!;
+              for (const [i, row] of rows.entries()) {
+                row.curve = curves[i];
+                row.trace = curveTrace(row.curve, options.x, options.linear);
+              }
+              updateSummary();
+              update();
+            },
+          )
+        : null,
       highlight,
       options.strips
         ? null
@@ -967,42 +1020,60 @@ export const transferCurves = [
     extrapolateAfter: Math.log2(davinciDecode(1)),
     value: (x) => davinciEncode(x),
   },
+  {
+    id: 'acescct',
+    name: 'ACEScct',
+    color: SERIES[7],
+    extrapolateAfter: Math.log2(acescctDecode(1)),
+    value: acescctEncode,
+  },
 ] satisfies (Curve & { extrapolateAfter: number })[];
-const encode = (v: number) =>
-  encodeTransfer(Math.min(Math.max(v, 0), 1), 'srgb');
-export const toneCurves: Curve[] = [
+const toneOperators = [
   {
     id: 'clip',
     name: '直接裁剪',
     color: '#8d8d8d',
     dash: [4, 4],
-    value: (x) => encode(x),
+    light: (x: number) => Math.min(Math.max(x, 0), 1),
   },
   {
     id: 'reinhard',
     name: 'Reinhard',
     color: SERIES[3],
-    value: (x) => encode(reinhard(x)),
+    light: reinhard,
   },
   {
     id: 'hable',
     name: 'Hable',
     color: SERIES[0],
-    value: (x) => encode(hable(x)),
+    light: (x: number) => hable(x),
   },
   {
     id: 'aces',
     name: 'ACES 2.0',
     color: SERIES[4],
-    value: (x) => aces2Srgb([x, x, x])[0],
+    light: (x: number) => aces2([x, x, x])[0],
   },
   {
     id: 'agx',
     name: 'Minimal AgX',
     color: SERIES[1],
-    value: (x) => encode(agx([x, x, x])[0]),
+    light: (x: number) => agx([x, x, x])[0],
   },
 ];
+function displayCurves(encoding: 'bt1886' | 'srgb'): Curve[] {
+  return toneOperators.map((operator) => ({
+    ...operator,
+    value(x) {
+      const light = operator.light(x);
+      if (encoding === 'srgb' && operator.id === 'aces')
+        return aces2SrgbCode(light);
+      return encodeTransfer(light, encoding);
+    },
+  }));
+}
+export const toneCurves = displayCurves('bt1886');
+export const toneCurvesSrgb = displayCurves('srgb');
 
 function hdCurve({ host, controls, readout, measure }: FigureContext) {
   let gamma = 0.65,
@@ -1165,9 +1236,9 @@ const figures: FigureDef[] = [
       method: '独立数值对照',
       verification:
         '与 Colour Science 0.4.4 比较编码结果。PQ、HLG、DaVinci Intermediate 的绝对容差为 10⁻¹²，LogC4、S-Log3 为 10⁻⁹。',
-      data: '各标准的传递函数及厂商公布的编码公式。',
+      data: '各标准的传递函数及厂商公布的编码公式，含 ACEScct 与 DaVinci Intermediate。',
       domain:
-        '参考灰列中，PQ 采用 BT.2408-7 表 1 的 26 cd/m²，其余曲线取各自参考白输入的 0.18。PQ 参考白为 203 cd/m²。HLG 的场景参考白编码为 75%，表 1 的 HLG 亮度条件为 1000 cd/m² 参考显示器。Log 原生码与 Legal 重映射分列。',
+        '参考灰列中，PQ 采用 BT.2408-7 表 1 的 26 cd/m²，其余曲线取各自参考白输入的 0.18。PQ 参考白为 203 cd/m²。HLG 的场景参考白编码为 75%，表 1 的 HLG 亮度条件为 1000 cd/m² 参考显示器。Log 原生码与 Legal 重映射分列。Log 图的标称上端为信号 1，浮点调色仍可表示更高码值。',
       approximation: 'HLG 只画 OETF，未含系统 gamma 与 OOTF',
       reference:
         'IEC 61966-2-1；ITU-R BT.709、BT.1886、BT.2100、BT.2408；ARRI LogC4 规范；Sony S-Log3 技术摘要；Blackmagic DaVinci Wide Gamut 白皮书',
@@ -1223,9 +1294,9 @@ const figures: FigureDef[] = [
   {
     id: 'tonemap',
     conditions:
-      '横轴 log₂(L / 0.18) · Reinhard、Hable、ACES 2.0、Minimal AgX · 输出 sRGB 编码',
+      '场景曝光 log₂(L / 0.18) · Rec.709 · D65 · 黑位 0，白位 100 cd/m²',
     reading:
-      '横轴为相对 18% 中灰的场景曝光档数。纵轴可切换 sRGB 显示信号和每档斜率，灰阶条始终显示同一曝光位置的输出色。',
+      '横轴为相对 18% 中灰的场景曝光档数。切换 BT.1886 和 sRGB 比较信号与斜率。灰阶条按显示光绘制。',
     grade: 'approximate',
     highlight:
       '曲线显示中性灰的对比分配，饱和灯光的偏色可对照「ACES 2.0 输出变换」。将曝光游标从中灰移向高光，再切换到斜率图。中灰落点影响整体亮度，斜率峰说明对比集中在哪段，肩部压缩窗外和灯具亮部的差异。',
@@ -1235,7 +1306,7 @@ const figures: FigureDef[] = [
         '从 −10 到 +8 EV 每 0.25 档检查四种算子的中性灰输出范围，并核对 ACES 2.0 灰阶的单调性。各彩色样本的对照见对应晶格。',
       data: '各算子公开公式；ACES 2.0 按参考 CTL 实现',
       domain:
-        '单通道中性输入（R = G = B）。ACES 2.0 使用 Rec.709 D65、100 cd/m² 的 sRGB-Piecewise 监视器曲线。其他算子对线性显示值做标准 sRGB 编码。',
+        '中性输入 R = G = B。默认用 BT.1886 逆 EOTF 编码显示光。选择 sRGB 时，ACES 2.0 采用 Academy 的 sRGB-Piecewise 曲线，其余算子采用 IEC sRGB。',
       approximation:
         'AgX 为 Wrensch 的 6 次多项式近似；Hable 用默认参数（白点 11.2，曝光偏移 ×2）',
       reference:
@@ -1243,11 +1314,12 @@ const figures: FigureDef[] = [
     },
     mount: curveFigure({
       curves: toneCurves,
+      webCurves: toneCurvesSrgb,
       x: [-8, 8],
       evReference: 'scene_gray_0.18',
       linear: (stops) => 0.18 * 2 ** stops,
       xLabel: '相对 18% 中灰的场景曝光（档）',
-      yLabel: '显示值（sRGB 编码）',
+      yLabel: '显示信号',
       markers: [[0, '中灰 0.18']],
       strips: true,
       initial: 0,

@@ -18,7 +18,7 @@ export function createSampleFilter(
     display: `超出 ${displayName}`,
     loss: '目标转换损失',
     domain: 'LUT 输入钳制',
-    hdr: 'HDR 模型域外',
+    hdr: '色貌与 HDR 模型域外',
   };
   for (const [value, label] of Object.entries(labels))
     select.append(el('option', { value }, label));
@@ -30,6 +30,7 @@ export function createSampleFilter(
     // have signed axes by definition and do not belong in this filter.
     let targetLabel = '目标 RGB 负通道';
     if (target?.kind === 'log') targetLabel = `${target.name} 负码值`;
+    if (state.target === 'stages') targetLabel = '工作空间负通道';
     if (state.target === 'lut') targetLabel = 'LUT 原始输出负通道';
     labels['target-negative'] = targetLabel;
     const available: Record<Isolation, boolean> = {

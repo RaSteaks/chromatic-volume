@@ -39,7 +39,7 @@ test('native morph only exposes the axes and surface rings of a defined endpoint
   const right = page.locator('canvas').last();
   const progress = page.getByLabel('映射进度', { exact: true });
   await progress.fill('0');
-  await expect(right).toHaveAttribute('aria-description', /R 1；G 1；B 1/);
+  await expect(right).toHaveAttribute('aria-description', /R′ 1；G′ 1；B′ 1/);
   await expect(page.locator('#coordinate-label')).toContainText(
     '终点坐标 · Oklab',
   );
@@ -148,6 +148,8 @@ test('the chosen Look stage and final mix have independent sample readouts', asy
   await page.goto('/?fig=oklab');
   await page.locator('.advanced > summary').click();
   await page.locator('#target').selectOption('stages');
+  await expect(page.locator('#look-space')).toHaveValue('dwg-intermediate');
+  await page.locator('#look-space').selectOption('srgb');
   await page.locator('#param-redGreen').fill('1.5');
   await page.locator('#strength').fill('0');
   await expect(page.locator('#stage-values')).toContainText(
@@ -264,9 +266,9 @@ test('pixel and hue readouts distinguish mathematical values from the display re
   await page.setViewportSize({ width: 2200, height: 1000 });
   await page.goto('/?fig=bit-depth');
   await page.getByRole('button', { name: '原样显示' }).click();
-  await expect(readout).toContainText('8-bit 行 27 级，10-bit 行 27 级');
+  await expect(readout).toContainText('8-bit 行 27 级，10-bit 行 28 级');
   await page.getByRole('button', { name: '全范围 0–1' }).click();
-  await expect(readout).toContainText('8-bit 行 256 级，10-bit 行 256 级');
+  await expect(readout).toContainText('8-bit 行 243 级，10-bit 行 256 级');
 });
 test('wide-gamut framing includes imaginary primaries and both volume panels use one fit', async ({
   page,
@@ -518,7 +520,7 @@ test('zero-strength teaching stages keep all source spaces coincident', async ({
   await page.goto('/?fig=oklab');
   await page.locator('.advanced > summary').click();
   await page.locator('#target').selectOption('stages');
-  await expect(page.getByLabel('绘图空间')).toHaveValue('oklab');
+  await expect(page.getByLabel('绘图空间')).toHaveValue('dwg-intermediate');
   await expect(page.locator('#plot option[value="native"]')).toBeDisabled();
   await page.getByLabel('处理强度', { exact: true }).fill('0');
   for (const source of colorSources) {

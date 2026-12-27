@@ -1,0 +1,214 @@
+/* A shared signal path stays in view above the production experiments. */
+.figure-host:has(.film-stage) {
+  min-height: 446px;
+}
+.film-stage,
+.film-readings {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  width: 100%;
+}
+.film-plot {
+  position: relative;
+  flex: 1;
+}
+.film-plot canvas {
+  touch-action: pan-y pinch-zoom;
+}
+.film-path {
+  display: grid;
+  grid-template-columns: 1.12fr 0.95fr 1.18fr;
+  gap: 24px;
+  margin: 2px var(--gutter) 6px;
+}
+.film-path .figure-select {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+.film-path .figure-select + .figure-select::before {
+  position: absolute;
+  content: '→';
+  bottom: 7px;
+  left: -19px;
+  color: var(--muted);
+}
+.film-path select,
+.film-actions select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+.film-path .figure-select > span,
+.film-actions .field-label {
+  font-size: var(--text-ui);
+  color: var(--muted);
+}
+.film-path .figure-select:focus-within > span {
+  color: var(--accent);
+}
+.film-actions {
+  display: flex;
+  width: 100%;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  justify-content: space-between;
+}
+.film-actions .figure-step:has(> .field) {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(110px, 1fr));
+  flex: 1 1 410px;
+  max-width: none;
+  gap: 14px;
+}
+.film-actions .figure-step .field {
+  min-width: 0;
+  max-width: none;
+}
+.film-actions .step-label:empty {
+  display: none;
+}
+.film-actions .figure-select {
+  min-width: 0;
+  max-width: min(100%, 290px);
+}
+.film-readings {
+  gap: 10px;
+}
+.film-levels,
+.film-point,
+.film-levels span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-ui);
+}
+.film-point {
+  justify-content: space-between;
+}
+.film-point code,
+.film-levels span {
+  color: var(--muted);
+}
+.film-levels {
+  justify-content: space-between;
+  padding: 6px 0;
+  border-block: 1px solid var(--hairline);
+}
+.film-levels i {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 1px solid #ffffff46;
+  border-radius: 2px;
+}
+.film-levels strong {
+  display: block;
+  font: 500 16px/1.4 var(--font-mono);
+  margin-top: 4px;
+}
+.film-levels div:first-child strong {
+  color: var(--accent);
+}
+.film-readings .inspector-hint {
+  margin: 0;
+}
+.film-alert {
+  font-size: var(--text-ui);
+  line-height: 1.55;
+  color: var(--warning);
+}
+.film-export {
+  width: 100%;
+  justify-content: space-between;
+}
+.film-export select {
+  min-width: 0;
+}
+.film-probe {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.film-probe input {
+  min-width: 0;
+  width: calc((100% - 16px) / 3);
+  min-height: var(--touch-size, 34px);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding-inline: 5px;
+  font: var(--text-ui) var(--font-mono);
+  background: var(--canvas);
+}
+@media (min-width: 961px) and (max-height: 780px) {
+  .figure-stage:has(.film-stage) .figure-heading {
+    padding-block: 12px 8px;
+    gap: 4px;
+  }
+  .figure-host:has(.film-stage) {
+    min-height: 405px;
+  }
+  .figure-controls:has(.film-actions) {
+    padding-block: 9px;
+  }
+}
+@media (max-width: 800px) {
+  .film-path {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+  }
+  .film-path .figure-select:first-child {
+    grid-column: 1 / -1;
+    display: flex;
+  }
+  .film-path .figure-select + .figure-select::before {
+    display: none;
+  }
+  .film-actions .figure-step:has(> .field) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 20px;
+  }
+  .film-actions .field:first-of-type {
+    grid-column: 1 / -1;
+  }
+  .film-actions .figure-select {
+    max-width: none;
+    flex: 1 1 100%;
+  }
+  .figure-host:has(.film-stage) {
+    min-height: 460px;
+  }
+  .figure-host:is([data-figure='monitor'], [data-figure='workspace']) {
+    min-height: 598px;
+  }
+}
+@media (max-width: 410px) {
+  .figure-host:is([data-figure='monitor'], [data-figure='workspace']) {
+    min-height: 560px;
+  }
+}
+
+@media (max-width: 800px) {
+  .figure-host:has(.film-stage[data-vectorscope]) {
+    min-height: 710px;
+  }
+}
+@media (max-width: 500px) {
+  .film-path {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .film-path .figure-select,
+  .film-path .figure-select:first-child {
+    display: grid;
+    grid-template-columns: 6.2em minmax(0, 1fr);
+  }
+  .figure-host:has(.film-stage) {
+    min-height: 500px;
+  }
+  .figure-host:is([data-figure='monitor'], [data-figure='workspace']) {
+    min-height: 640px;
+  }
+}

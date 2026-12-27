@@ -10,6 +10,7 @@ import { currentTopic, topics, type Topic } from './topics';
  */
 export type FigureModule =
   | 'volume'
+  | 'pipeline'
   | 'transform'
   | 'chromaticity'
   | 'spectrum'
@@ -48,6 +49,14 @@ export const stages: Stage[] = [
     id: 'capture',
     name: '拍摄',
     groups: [
+      {
+        name: '摄影机与信号',
+        figures: [
+          f('pipeline', 'pipeline', '摄影机输入与曝光'),
+          f('volume', 'logc4-dwg', 'LogC4 → DWG / Intermediate'),
+          f('volume', 'slog3-aces', 'S-Log3 → ACEScct'),
+        ],
+      },
       {
         name: '光源',
         figures: [
@@ -88,6 +97,15 @@ export const stages: Stage[] = [
     name: '调色',
     groups: [
       {
+        name: '调色工作空间',
+        figures: [
+          f('pipeline', 'workspace', 'DWG 与 ACEScct 对照'),
+          f('volume', 'dwg-aces', 'DWG / Intermediate → ACEScct'),
+          f('volume', 'ap0-ap1', 'ACES2065-1 → ACEScg'),
+          f('volume', 'look', '自定义 Look'),
+        ],
+      },
+      {
         name: '工作色域',
         figures: [
           f('chromaticity', 'cie1931', 'CIE 色度图'),
@@ -100,6 +118,7 @@ export const stages: Stage[] = [
       {
         name: '感知空间',
         figures: [
+          f('volume', 'cam16', 'CAM16-UCS 色貌空间'),
           f('volume', 'oklab', 'sRGB 在 Oklab 中'),
           f('chromaticity', 'hue-lines', '等色相线：CIELAB 与 Oklab'),
           f('volume', 'ipt', 'IPT 对照 Oklab'),
@@ -129,8 +148,9 @@ export const stages: Stage[] = [
     name: '交付',
     groups: [
       {
-        name: '显示变换',
+        name: '监看与显示变换',
         figures: [
+          f('pipeline', 'monitor', '输出监看与示波器'),
           f('curves', 'tonemap', '色调映射曲线'),
           f('transform', 'aces', 'ACES 2.0 输出变换'),
           f('transform', 'agx', 'Minimal AgX'),
@@ -141,6 +161,7 @@ export const stages: Stage[] = [
         figures: [
           f('curves', 'transfer', '传递函数'),
           f('perception', 'luminance-discrimination', 'HDR 亮度辨别'),
+          f('volume', 'ictcp', 'BT.2100 PQ → ICtCp'),
           f('volume', 'jzazbz', 'Jzazbz：HDR 均匀空间'),
           f('volume', 'zcam', 'ZCAM：HDR 色貌模型'),
         ],
@@ -173,6 +194,8 @@ export function figureHref(id: string, topic?: Topic) {
   // Carry the requested gamut even when this device needs to fall back to sRGB.
   // Automatic display selection and workbench-only settings stay local.
   if (displayOverride) params.set('display', displayOverride);
+  const pipeline = new URLSearchParams(location.search).get('pipe');
+  if (pipeline && pipeline.length <= 640) params.set('pipe', pipeline);
   if (presenting()) params.set('mode', 'present');
   return `/?${params}`;
 }
@@ -368,7 +391,7 @@ function displayInfo() {
       'HDR 读数来自模型。请勿将屏幕上的相对亮度预览作为绝对亮度测量。',
     ),
   );
-  const trigger = button(displayName, () => dialog.showModal(), {
+  const trigger = button(`画布 · ${displayName}`, () => dialog.showModal(), {
     class: 'display-trigger',
     icon: 'screen',
   });

@@ -1857,19 +1857,33 @@ main {
   line-height: 1.8;
   color: #e7b9ac;
 }
+.model-inspector .figure-select:has(#look-space) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin-bottom: 14px;
+}
+#look-space {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
 .compact-stage-list {
   display: grid;
-  gap: 3px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 9px;
   margin: 0 0 20px;
   padding: 0;
   list-style: none;
 }
 .compact-stage-list li {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
 }
 .compact-stage {
+  min-width: 0;
   flex: 1;
   min-height: 30px;
   padding: 7px 5px;

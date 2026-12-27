@@ -298,8 +298,7 @@ bb_xy = [
 ]
 daylight_xy = [colour.temperature.CCT_to_xy_CIE_D(t).tolist() for t in [4000, 5000, 6500, 10000]]
 
-# Use Colour's Luv conversion and Qhull half-spaces, independently of the
-# browser's direct u′v′ formula and sequential polygon clipping.
+# Use Colour's Luv conversion for the blackbody probe distances.
 def ucs_1976(xy):
     return colour.Luv_to_uv(colour.XYZ_to_Luv(colour.xy_to_XYZ(xy)))
 
@@ -315,22 +314,35 @@ def compare_triangles(selected, reference, white):
 primaries = {
     key: colour.RGB_COLOURSPACES[name].primaries
     for key, name in {
-        "srgb-linear": "sRGB", "p3-linear": "Display P3", "a98rgb-linear": "Adobe RGB (1998)",
+        "srgb-linear": "ITU-R BT.709", "p3-linear": "P3-D65", "a98rgb-linear": "Adobe RGB (1998)",
         "rec2020-linear": "ITU-R BT.2020",
-        "acescg": "ACEScg", "camera-sgamut3": "S-Gamut3", "camera-arri4": "ARRI Wide Gamut 4",
-        "dwg-linear": "DaVinci Wide Gamut",
+        "acescg": "ACEScg", "aces2065-1": "ACES2065-1", "dwg-linear": "DaVinci Wide Gamut",
     }.items()
 }
+# The website uses the published camera matrices. In particular the rounded
+# RED and DJI coefficients imply slightly different xy than the catalogue.
+for key, name in {
+    "camera-sgamut3": "S-Gamut3", "camera-sgamut3cine": "S-Gamut3.Cine",
+    "camera-arri4": "ARRI Wide Gamut 4", "camera-arri3": "ARRI Wide Gamut 3",
+    "camera-redwide": "REDWideGamutRGB", "camera-canon": "Cinema Gamut",
+    "camera-vgamut": "V-Gamut", "camera-blackmagic": "Blackmagic Wide Gamut",
+    "camera-dgamut": "DJI D-Gamut",
+}.items():
+    primaries[key] = colour.XYZ_to_xy(colour.RGB_COLOURSPACES[name].matrix_RGB_to_XYZ.T)
 # Colour 0.4.4 rounds these primaries to four decimal places. Use the
 # published six-digit definition, https://www.w3.org/TR/css-color-4/#predefined-prophoto-rgb
 primaries["prophoto-linear"] = np.array([
     [0.734699, 0.265301], [0.159597, 0.840403], [0.036598, 0.000105],
 ])
+# The Luv→XYZ detour in Colour 0.4.4 loses the AP0 green at X=0. Colour's
+# direct xy→u′v′ transform preserves that vertex at (0, 0.6) for Qhull.
+uv_primaries = {key: colour.xy_to_Luv_uv(xy) for key, xy in primaries.items()}
+uv_d65 = colour.xy_to_Luv_uv(xy_d65)
 comparisons = [
     {
         "selected": first, "reference": second,
         "xy": rounded(compare_triangles(a, b, xy_d65), 12),
-        "uv": rounded(compare_triangles(ucs_1976(a), ucs_1976(b), ucs_1976(xy_d65)), 12),
+        "uv": rounded(compare_triangles(uv_primaries[first], uv_primaries[second], uv_d65), 12),
     }
     for first, a in primaries.items() for second, b in primaries.items()
 ]
